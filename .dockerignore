@@ -1,0 +1,13 @@
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+.git
+.firebase
+coverage
+artifacts
+**/*service-account*.json
+**/*serviceAccount*.json
+**/credentials*.json
+**/*.key
+**/*.pem

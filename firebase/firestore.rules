@@ -1,0 +1,19 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Phase 01 uses the authorized REST gateway for all academic access.
+    // No web client (including an administrator) can write to Firestore directly.
+    match /users/{uid} {
+      allow get: if request.auth != null
+        && request.auth.uid == uid
+        && resource.data.id == uid
+        && resource.data.status == 'active'
+        && resource.data.role == request.auth.token.get('role', 'student')
+        && resource.data.institutionId == request.auth.token.get('institutionId', null);
+      allow list, create, update, delete: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

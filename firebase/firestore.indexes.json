@@ -1,0 +1,12 @@
+{
+  "indexes": [
+    { "collectionGroup": "classrooms", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "institutionId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }] },
+    { "collectionGroup": "classrooms", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "institutionId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "facultyIds", "arrayConfig": "CONTAINS" }] },
+    { "collectionGroup": "enrollments", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "institutionId", "order": "ASCENDING" }, { "fieldPath": "studentId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }] },
+    { "collectionGroup": "enrollments", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "institutionId", "order": "ASCENDING" }, { "fieldPath": "classroomId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }] }
+  ],
+  "fieldOverrides": [
+    { "collectionGroup": "users", "fieldPath": "academicGoal", "indexes": [] },
+    { "collectionGroup": "agentExecutionEvents", "fieldPath": "payload", "indexes": [] }
+  ]
+}

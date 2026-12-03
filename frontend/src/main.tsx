@@ -1,0 +1,12 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { MotionConfig } from 'motion/react';
+import Router from './app/Router';
+import { createQueryClient } from './lib/query';
+import { AuthProvider } from './providers/AuthProvider';
+import { ThemeProvider } from './providers/ThemeProvider';
+import { ErrorBoundary } from './components/States';
+import './styles.css';
+const queryClient = createQueryClient();
+createRoot(document.getElementById('root')!).render(<StrictMode><ErrorBoundary><ThemeProvider><MotionConfig reducedMotion="user"><QueryClientProvider client={queryClient}><AuthProvider><Router/></AuthProvider></QueryClientProvider></MotionConfig></ThemeProvider></ErrorBoundary></StrictMode>);

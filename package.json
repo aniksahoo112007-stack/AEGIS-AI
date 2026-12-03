@@ -1,0 +1,23 @@
+{
+  "name": "aegis-ai", "version": "0.1.0", "private": true, "type": "module",
+  "workspaces": ["shared", "backend", "frontend"],
+  "engines": { "node": ">=24 <25", "npm": ">=11" },
+  "devDependencies": {
+    "@eslint/js": "latest", "eslint": "latest", "typescript-eslint": "latest", "globals": "latest",
+    "eslint-plugin-react-hooks": "latest", "typescript": "~6.0.3", "concurrently": "latest",
+    "tsx": "latest", "vitest": "latest", "firebase-tools": "latest",
+    "@types/node": "latest", "@firebase/rules-unit-testing": "latest"
+  },
+  "scripts": {
+    "dev": "npm run build -w @aegis/shared && concurrently -k -n API,WEB \"npm run dev -w @aegis/backend\" \"npm run dev -w @aegis/frontend\"",
+    "build": "npm run build -w @aegis/shared && npm run build -w @aegis/backend && npm run build -w @aegis/frontend",
+    "typecheck": "npm run build -w @aegis/shared && npm run typecheck --workspaces --if-present",
+    "lint": "eslint . --max-warnings 0",
+    "test": "npm run build -w @aegis/shared && npm run test -w @aegis/backend && npm run test -w @aegis/frontend",
+    "emulators": "firebase emulators:start --project demo-aegis-ai --only auth,firestore",
+    "test:integration": "npm run build -w @aegis/shared && firebase emulators:exec --project demo-aegis-ai --only auth,firestore \"npm run test:integration -w @aegis/backend\"",
+    "seed": "npm run seed -w @aegis/backend",
+    "provision": "npm run provision -w @aegis/backend --",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build"
+  }
+}
