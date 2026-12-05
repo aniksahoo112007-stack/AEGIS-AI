@@ -107,19 +107,51 @@ export function geminiAdapterTransport(key: string): Pick<ProviderAdapter, 'comp
 }
 export function cloudflareTransport(account: string, token: string): Pick<ProviderAdapter, 'complete' | 'connectivity'> {
   const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai`, headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+  // Native Workers AI accepts a bare schema. Keep the original optional fields
+  // instead of Groq's required-nullable representation, and inline nested
+  // schemas. The unchanged backend Zod/citation validator stays authoritative.
+  const schema = z.toJSONSchema(agentOutputSchema, { target: 'draft-07', reused: 'inline', override: ({ jsonSchema }) => {
+    // A singleton enum preserves a literal constraint without the newer const
+    // keyword. Retain nested types, bounds, patterns and closed-object rules.
+    if (jsonSchema.const !== undefined) { jsonSchema.enum = [jsonSchema.const]; delete jsonSchema.const; }
+  } });
+  delete schema.$schema;
+  const usageSchema = z.object({ prompt_tokens: z.number().int().nonnegative().nullish(), completion_tokens: z.number().int().nonnegative().nullish(), total_tokens: z.number().int().nonnegative().nullish() });
+  const envelopeSchema = z.object({ success: z.boolean(), model: z.string().optional(), result: z.object({
+    response: z.unknown().optional(), model: z.string().optional(),
+    choices: z.array(z.object({ finish_reason: z.string().nullish(), message: z.object({ content: z.string().nullish(), refusal: z.string().nullish() }).optional() })).optional(),
+    usage: usageSchema.nullish(),
+  }).optional() });
+  const invalid = (code: string, stage: 'json' | 'envelope' | 'refusal' | 'truncation', issue: 'invalid_json' | 'invalid_response' | 'refusal' | 'truncation') => { const error = new ProviderError(code, false); error.validation = { stage, issues: [{ path: '$', code: issue }] }; return error; };
+  const instructions = systemInstruction + ' Return exactly one JSON object, never markdown, fences, prose outside JSON or an API envelope. Required fields: summary (nonempty string), evidenceIds (array of supplied evidence aliases), uncertainty (only conditional or insufficient_data), recommendations (array of strings), requiresHumanApproval (boolean true, never a string). Do not invent aliases. If no evidence is supplied, evidenceIds and recommendations must be empty and uncertainty must be insufficient_data. Optional findings/tasks/questions/practiceFeedback must be omitted when inapplicable. Do not return an object where an array is required. Respect every nested type, enum, length and numeric limit in outputSchema. Return concise public rationale only.';
   return {
     connectivity: async signal => { const response = await fetch(`${base}/models/search?per_page=1`, { headers, signal, redirect: 'error' }); await checkResponse(response); await response.body?.cancel(); },
     complete: async request => {
       const structured = request.capability === 'structured_academic';
+      if (structured && request.model.structured === 'none') throw new ProviderError('AI_INVALID_REQUEST', false);
       const response = await fetch(`${base}/run/${request.model.id.split('/').map(encodeURIComponent).join('/')}`, { method: 'POST', headers, signal: request.signal, redirect: 'error', body: JSON.stringify({
-        messages: [{ role: 'system', content: structured ? systemInstruction : 'Reply READY.' }, { role: 'user', content: structured ? JSON.stringify({ ...compactInput(request.input), outputSchema: wireSchema }) : 'Synthetic inference test. Reply READY.' }], max_tokens: request.maxOutputTokens,
-        ...(structured ? { response_format: request.model.structured === 'json_schema' ? { type: 'json_schema', json_schema: wireSchema } : { type: 'json_object' } } : {}),
+        messages: [{ role: 'system', content: structured ? instructions : 'Reply READY.' }, { role: 'user', content: structured ? JSON.stringify({ ...compactInput(request.input), outputSchema: schema }) : 'Synthetic inference test. Reply READY.' }], max_tokens: request.maxOutputTokens, stream: false,
+        ...(structured ? { response_format: request.model.structured === 'json_schema' ? { type: 'json_schema', json_schema: schema } : { type: 'json_object' } } : {}),
       }) });
       await checkResponse(response);
-      const parsed = z.object({ success: z.boolean(), result: z.object({ response: z.unknown(), usage: z.object({ prompt_tokens: z.number().int().nonnegative().optional(), completion_tokens: z.number().int().nonnegative().optional(), total_tokens: z.number().int().nonnegative().optional() }).optional() }).optional() }).safeParse(await readJSON(response));
-      if (!parsed.success || !parsed.data.success || !parsed.data.result) throw new ProviderError('AI_INVALID_RESPONSE', false);
-      const data = parsed.data.result;
-      return { output: structured && typeof data.response === 'string' ? jsonText(data.response) : data.response, actualModel: null, upstream: null, usage: data.usage ? { inputTokens: data.usage.prompt_tokens ?? null, outputTokens: data.usage.completion_tokens ?? null, totalTokens: data.usage.total_tokens ?? null } : null };
+      try {
+        const parsed = envelopeSchema.safeParse(await readJSON(response));
+        if (!parsed.success || !parsed.data.success || !parsed.data.result) throw invalid('AI_INVALID_RESPONSE', 'envelope', 'invalid_response');
+        const data = parsed.data.result, choice = data.choices?.[0];
+        // A convenience response must never bypass refusal/truncation metadata.
+        if (choice?.message?.refusal || choice?.finish_reason === 'content_filter') throw invalid('AI_SAFETY_BLOCKED', 'refusal', 'refusal');
+        if (choice?.finish_reason && choice.finish_reason !== 'stop') throw invalid('AI_INVALID_RESPONSE', 'truncation', 'truncation');
+        // Only absence permits the completion fallback. A malformed primary
+        // response is rejected, not replaced with a more convenient alternative.
+        const content = data.response ?? choice?.message?.content;
+        if (typeof content === 'string' ? !content.trim() : !structured || !z.record(z.string(), z.unknown()).safeParse(content).success) throw invalid('AI_INVALID_RESPONSE', 'envelope', 'invalid_response');
+        let decoded: unknown = content;
+        if (structured && typeof content === 'string') { try { decoded = jsonText(content); } catch { throw invalid('AI_INVALID_RESPONSE', 'json', 'invalid_json'); } }
+        return { output: decoded, actualModel: data.model ?? parsed.data.model ?? null, upstream: null, httpStatus: response.status, usage: data.usage ? { inputTokens: data.usage.prompt_tokens ?? null, outputTokens: data.usage.completion_tokens ?? null, totalTokens: data.usage.total_tokens ?? null } : null };
+      } catch (error) {
+        if (error instanceof ProviderError) { error.validation ??= { stage: 'envelope', issues: [{ path: '$', code: 'invalid_response' }] }; error.upstreamStatus ??= response.status; error.errorOrigin ??= 'upstream'; }
+        throw error;
+      }
     },
   };
 }

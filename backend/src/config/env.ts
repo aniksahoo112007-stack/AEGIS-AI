@@ -12,7 +12,7 @@ const envSchema = z.object({
   FIREBASE_AUTH_EMULATOR_HOST: localHost.optional(), FIRESTORE_EMULATOR_HOST: localHost.optional(),
   CORS_ORIGINS: z.string().default('http://localhost:5173,http://127.0.0.1:5173'),
   AI_PROVIDER: providerSelectionSchema.default('mock'),
-  AI_PROVIDER_ORDER: z.string().default('groq,gemini,openrouter,cloudflare,local'),
+  AI_PROVIDER_ORDER: z.string().default('groq,cloudflare,gemini,openrouter,local'),
   AI_PROVIDER_ALLOWLIST: csv,
   AI_FREE_ONLY: flag(true), AI_ALLOW_PAID: flag(false), AI_FREE_MODELS: csv, AI_FREE_TIER_CONFIRMED: csv,
   AI_DATA_POLICY: z.enum(['synthetic_only','institutional_approved']).default('synthetic_only'), AI_SYNTHETIC_INSTITUTIONS: csv,

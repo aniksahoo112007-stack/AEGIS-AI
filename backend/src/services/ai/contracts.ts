@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { academicFindingSchema, type AgentOutput, type ProviderId, type ProviderAttempt, type providerOperationsSchema, type providerDiagnosticRequestSchema, type providerDiagnosticResultSchema } from '@aegis/shared';
+import { academicFindingSchema, type AgentOutput, type ProviderId, type ProviderAttempt, type providerValidationSchema, type providerOperationsSchema, type providerDiagnosticRequestSchema, type providerDiagnosticResultSchema } from '@aegis/shared';
 export const aiInputSchema = z.strictObject({
   dataClass: z.enum(['synthetic','institutional']).optional(),
   protectedValues: z.array(z.string().max(320)).max(10).optional(),
@@ -29,6 +29,7 @@ export class ProviderError extends Error {
   attempts?: number;
   attemptsRecorded?: boolean;
   upstreamStatus?: number;
+  validation?: z.infer<typeof providerValidationSchema>;
   errorOrigin?: 'upstream' | 'transport' | 'policy' | 'internal';
   constructor(public code: string, public retryable: boolean, public retryAfterMs = 0) { super(code); }
 }

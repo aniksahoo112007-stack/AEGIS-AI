@@ -1,3 +1,51 @@
+# Phase 04.2 final Cloudflare reliability update
+
+5 December 2026. Targeted source patch saved; verification/acceptance PENDING.
+
+The reported HTTP 200 / AI_OUTPUT_VALIDATION_FAILED / validation-origin failure reached backend contract, citation or safety validation; its exact historical field is unavailable. New content-free stage/path/code diagnostics now distinguish those branches and adapter JSON/envelope/refusal/truncation failures. Cloudflare prompt guidance is more explicit. Strict acceptance validation is unchanged. No hidden correction call was added because one-attempt diagnostics and shared reservations must be respected.
+
+See [CLOUDFLARE_RELIABILITY_FIX.md](CLOUDFLARE_RELIABILITY_FIX.md) for exact findings, shared metadata justification, file inventory, local commands and limitations. Groq transport bytes, the entire environment, existing tests, lockfile and Vite are preserved. No Firebase, dependency or live-provider operation occurred. New regressions are UNEXECUTED; telemetry-blocked checks and indirect variants were not run. Full acceptance remains pending. Latest recovery: artifacts/phase042-reliability/milestone02-reliability-source.zip and manifests. No Phase 05.
+
+## Earlier reports retained below (historical)
+
+---
+
+# AEGIS AI Phase 04.2 Cloudflare structured-output compatibility
+
+5 December 2026 - Team Zero Recoil - Predict. Prevent. Recover.
+
+**Isolated Cloudflare source patch saved. New executable verification and full Cloudflare acceptance are PENDING. Verified working Groq is preserved as primary. The prior telemetry restriction remains in force; no npm check, live API call or Firebase command was run.**
+
+The complete request comparison, changes, protection evidence, limitations and exact local verification steps are in [CLOUDFLARE_COMPATIBILITY_FIX.md](CLOUDFLARE_COMPATIBILITY_FIX.md).
+
+## Observations and investigation
+
+The user reports successful Groq minimal inference, structured compatibility and Student Copilot Evidence Review, and successful Cloudflare minimal inference. Cloudflare's AEGIS structured diagnostic returned AI_INVALID_REQUEST with actual upstream HTTP 400, one attempt and 440 ms latency. An independent native request produced a simple message object, serialized completion JSON, token usage, neuron measurement and a returned JSON-model alias. These are user-reported local results, not new executor verification.
+
+The existing Cloudflare request already used the correct bare-schema envelope. No erroneous Groq wrapper was found. It reused Groq's entire required-nullable schema and a newer dialect declaration; the successful simple request did not test that complexity. The adapter also lacked completion-only parsing and actual-model/successful-HTTP metadata. Those source limitations were addressed. The exact rejected keyword or combination causing HTTP 400 remains UNCONFIRMED; official Cloudflare documentation warns that complex schema/task requests can fail. No unsupported-keyword claim or full-acceptance claim is made without a real retest.
+
+## Targeted source changes
+
+Only the Cloudflare function in transports.ts changes inference behavior: a separate native draft-07 schema with optional sections, inlined nested schemas, equivalent literal enums and no dialect annotation; all actual bounds/patterns/closed-object rules retained; native bounded max_tokens and explicit stream=false; object/JSON-string/completion parsing with refusal/truncation safeguards; returned model, token usage and actual HTTP metadata. Strict backend Zod/citation/privacy validation and the common HTTP classifier are unchanged. Neurons are not converted into tokens or monetary cost; shared neuron persistence was not added.
+
+The actual environment already uses groq,cloudflare,gemini,openrouter,local and remains entirely byte-identical to preflight. Defaults/example now match that requested order while preserving Groq first. Groq headers, body, schema, reasoning controls and response parser are byte-preserved, as are shared gateway/contracts and existing Groq/workflow tests. Lockfile and working Vite hashes match. No credential/model/permission/policy edit, dependency installation, record update, emulator reset/reseed/restart, push, deployment or paid activation occurred.
+
+## Verification, recovery and remaining work
+
+New backend/tests/cloudflare.test.ts contains focused mocked protocol, nested schema, response parsing, status/usage/model, validation and Groq isolation/fallback coverage. Existing test files are unchanged. All new tests remain UNEXECUTED; no typecheck, lint, test, build, integration, browser or live provider check was performed for this patch. Earlier executor results apply to older source, while the user's newer working Groq flows are separately recorded as local verification.
+
+Automatic approval review previously rejected npm run check and npm run test:integration:providers for unapproved Visual Studio telemetry with an unverified payload. The user kept verification blocked and reiterated that restriction. No rejected command, indirect equivalent, telemetry workaround or integration-helper substitute was attempted. Exact pending local commands and manual acceptance steps are documented for the user's reviewed terminal; they are not certified telemetry-free or authorized as an executor bypass.
+
+Source recovery: artifacts/phase042-cloudflare/preflight-source.zip, milestone01-cloudflare-adapter.zip and milestone02-cloudflare-source.zip, with source-manifest.json, RECOVERY_STATUS.md, preservation-status.json and verification-status.json. Source checkpoints exclude real environment files and database records; hash/archive integrity is not program verification. Preserve newer work rather than restoring older checkpoints unnecessarily.
+
+Remaining blockers: exact HTTP 400 schema cause unconfirmed; new strict checks/regressions/build/integration blocked or unexecuted; real full-schema and full-workflow Cloudflare acceptance pending; browser verification and shared neuron accounting not added. Keep working Groq first if Cloudflare still fails. Full Phase 01/02 integration and later full phase acceptance remain pending. No Phase 05 was started.
+
+## Historical Phase 04.1 reports retained below
+
+The following reports describe earlier source/configuration and verification states. Their previous lack of live Groq success and empty synthetic-institution configuration are superseded by the newer user verification and preserved current configuration above. Historical unexecuted checks are not converted into passes.
+
+---
+
 # AEGIS AI Phase 04.1 critical provider integration fix
 
 5 December 2026 - Team Zero Recoil - Predict. Prevent. Recover.

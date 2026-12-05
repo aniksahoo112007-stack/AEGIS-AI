@@ -1,3 +1,4 @@
+import { cloudflareValidation } from './cloudflare-validation.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { providerFailureSchema, providerIdSchema, providerOperationsSchema, providerDiagnosticResultSchema, type ProviderId, type ProviderAttempt, type ProviderFailure } from '@aegis/shared';
@@ -137,7 +138,8 @@ export class UniversalGateway implements AIProvider {
         if (error instanceof PersistenceBoundary) { circuit.probing = false; throw error; }
         const code = category(error, signal.aborted, !!external?.aborted); last = code;
         if (completion?.usage) usages.push(completion.usage);
-        await emit({ ...event, actualModel: this.safeIdentifier(completion?.actualModel ?? null), upstream: this.safeIdentifier(completion?.upstream ?? null, 100), state: 'failed', completedAt: new Date(this.now()).toISOString(), latencyMs: Math.max(0, this.now() - attemptStart), error: code, remainingMs: Math.max(0, deadline - this.now()), usage: completion?.usage ?? null, upstreamStatus: completion?.httpStatus ?? (error instanceof ProviderError ? error.upstreamStatus ?? null : null), errorOrigin: error instanceof ProviderError && error.errorOrigin ? error.errorOrigin : completion ? 'validation' : 'transport', retryAfterMs: error instanceof ProviderError ? error.retryAfterMs : 0 });
+        const validation = adapter.id === 'cloudflare' ? (error instanceof ProviderError ? error.validation : undefined) ?? (completion && capability === 'structured_academic' && code === 'AI_OUTPUT_VALIDATION_FAILED' ? cloudflareValidation(completion.output, input) : undefined) : undefined;
+        await emit({ ...event, actualModel: this.safeIdentifier(completion?.actualModel ?? null), upstream: this.safeIdentifier(completion?.upstream ?? null, 100), state: 'failed', completedAt: new Date(this.now()).toISOString(), latencyMs: Math.max(0, this.now() - attemptStart), error: code, ...(validation ? { validation } : {}), remainingMs: Math.max(0, deadline - this.now()), usage: completion?.usage ?? null, upstreamStatus: completion?.httpStatus ?? (error instanceof ProviderError ? error.upstreamStatus ?? null : null), errorOrigin: error instanceof ProviderError && error.errorOrigin ? error.errorOrigin : completion ? 'validation' : 'transport', retryAfterMs: error instanceof ProviderError ? error.retryAfterMs : 0 });
         if (mayFailover.has(code)) this.failure(circuit, code, error instanceof ProviderError ? error.retryAfterMs : 0, epoch); else { circuit.probing = false; circuit.lastFailure = code; }
         if (!mayFailover.has(code)) throw failure(code);
       } finally { clearTimeout(timer); if (abort) external?.removeEventListener('abort', abort); controller.abort(); }
@@ -192,7 +194,7 @@ export class UniversalGateway implements AIProvider {
       const upstreamStatus = failed?.upstreamStatus ?? (error instanceof ProviderError ? error.upstreamStatus ?? null : null);
       const retryAfterMs = code === 'AI_CIRCUIT_OPEN' ? Math.max(0, (this.circuits.get(command.provider)?.until ?? 0) - this.now()) : failed?.retryAfterMs ?? (error instanceof ProviderError ? error.retryAfterMs : 0);
       const message = transportAttempts === 0 ? code === 'AI_AUTH_ERROR' ? 'No provider request was dispatched. Credentials remain quarantined after an earlier authentication failure; an operator must review server credentials/configuration. Cooldown expiry alone cannot clear this protection.' : `No provider request was dispatched. Routing blocked: ${code}. Review approval, cost/capability policy or circuit cooldown; a successful diagnostic is not required for workflow eligibility.` : upstreamStatus ? `Provider returned HTTP ${upstreamStatus} (${code}). ${upstreamStatus === 429 ? 'Honor the provider cooldown before retrying.' : upstreamStatus >= 500 ? 'Provider service unavailable; another approved route may be used by auto workflows.' : 'Review the provider status and request configuration.'}` : `The provider transport did not complete (${code}). Check connectivity, timeout and structured-response compatibility. No raw error body is exposed.`;
-      return providerDiagnosticResultSchema.parse({ ...base, success: false, latencyMs: Math.max(0, this.now() - started), error: code, errorOrigin, transportAttempts, upstreamStatus, retryAfterMs, message });
+      return providerDiagnosticResultSchema.parse({ ...base, success: false, latencyMs: Math.max(0, this.now() - started), error: code, errorOrigin, transportAttempts, upstreamStatus, retryAfterMs, message, ...(failed?.validation ? { validation: failed.validation } : {}) });
     }
   }
 
