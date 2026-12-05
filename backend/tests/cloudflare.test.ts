@@ -1,3 +1,4 @@
+import { taskWireSchema } from '../src/services/ai/task-contracts.js';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { ProviderAttempt } from '@aegis/shared';
@@ -19,14 +20,14 @@ describe('Phase 04.2 Cloudflare native REST compatibility (mocked fetch only)', 
   it('sends a bare Cloudflare schema with nested constraints and optional sections without changing Groq schema', async () => {
     const original = JSON.stringify(wireSchema), fetcher = vi.fn(async () => Response.json(native())); vi.stubGlobal('fetch', fetcher);
     try {
-      const input = request(); await cloudflareTransport('synthetic-account', 'synthetic-token').complete(input);
+      const input = request(); input.input.purpose = 'recovery'; await cloudflareTransport('synthetic-account', 'synthetic-token').complete(input);
       const [url, options] = callSchema.parse(fetcher.mock.calls[0]);
       expect(url).toBe('https://api.cloudflare.com/client/v4/accounts/synthetic-account/ai/run/%40cf/meta/llama-3.3-70b-instruct-fp8-fast'); expect(options.signal).toBe(input.signal);
       const body = z.object({ max_tokens: z.literal(1000), stream: z.literal(false), response_format: z.object({ type: z.literal('json_schema'), json_schema: z.object({
         type: z.literal('object'), additionalProperties: z.literal(false), required: z.array(z.string()),
         properties: z.object({ summary: z.object({ maxLength: z.literal(2000) }), requiresHumanApproval: z.object({ enum: z.tuple([z.literal(true)]) }), findings: z.object({ type: z.literal('array'), maxItems: z.literal(10) }), tasks: z.object({ type: z.literal('array'), items: z.object({ additionalProperties: z.literal(false), properties: z.object({ minutes: z.object({ minimum: z.literal(5), maximum: z.literal(60) }) }) }) }) }),
       }) }) }).parse(JSON.parse(options.body));
-      expect(body.response_format.json_schema.required.sort()).toEqual(['evidenceIds', 'recommendations', 'requiresHumanApproval', 'summary', 'uncertainty']);
+      expect(body.response_format.json_schema.required.sort()).toEqual(['evidenceIds', 'recommendations', 'requiresHumanApproval', 'summary', 'tasks', 'uncertainty']);
       const raw = z.record(z.string(), z.unknown()).parse(JSON.parse(options.body));
       expect(raw).not.toHaveProperty('max_completion_tokens'); expect(raw).not.toHaveProperty('reasoning_effort'); expect(raw).not.toHaveProperty('include_reasoning');
       const format = z.object({ response_format: z.object({ json_schema: z.record(z.string(), z.unknown()) }) }).parse(raw).response_format.json_schema;
@@ -79,10 +80,10 @@ describe('Phase 04.2 Cloudflare native REST compatibility (mocked fetch only)', 
     const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher);
     try { await expect(cloudflareTransport('synthetic-account', 'synthetic-token').complete({ ...request(), model: { ...request().model, structured: 'none' } })).rejects.toMatchObject({ code: 'AI_INVALID_REQUEST' }); expect(fetcher).not.toHaveBeenCalled(); } finally { vi.unstubAllGlobals(); }
   });
-  it('handles nested AEGIS sections while leaving backend bounds and citations enforced', async () => {
+  it('rejects unrelated universal sections under a purpose-specific contract', async () => {
     const nested = { ...output(), findings: [{ kind: 'observed', text: 'A recorded assessment score is available.', evidenceIds: ['e001'] }], tasks: [{ title: 'Review feedback', rationale: 'Use the cited recorded result.', evidenceIds: ['e001'], priority: 'normal', minutes: 15, completionCriteria: 'Write one evidence-linked question.' }], questions: [{ prompt: 'Explain what a Python function returns.', referenceAnswer: 'A function can return a computed value.', rubric: 'Credit a clear explanation of returned values.' }], practiceFeedback: { score: null, feedback: 'The available evidence cannot establish a practice score.' } };
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(native(nested))));
-    try { expect(validateOutput((await cloudflareTransport('synthetic-account', 'synthetic-token').complete(request())).output, request().input)).toEqual(nested); } finally { vi.unstubAllGlobals(); }
+    try { const response = await cloudflareTransport('synthetic-account', 'synthetic-token').complete(request()); expect(() => validateOutput(response.output, request().input)).toThrow(); } finally { vi.unstubAllGlobals(); }
   });
   it.each([[400, 'AI_INVALID_REQUEST'], [401, 'AI_AUTH_ERROR'], [429, 'AI_RATE_LIMIT'], [503, 'AI_PROVIDER_UNAVAILABLE']] as const)('keeps actual upstream HTTP %s classified without exposing the response body', async (status, code) => {
     const fetcher = vi.fn(async () => Response.json({ success: false, errors: [{ code: 5000, message: 'synthetic-secret-do-not-publish' }] }, { status, headers: { 'retry-after': '60' } })); vi.stubGlobal('fetch', fetcher);
@@ -141,7 +142,7 @@ describe('Phase 04.2 Cloudflare native REST compatibility (mocked fetch only)', 
       fetcher.mockResolvedValueOnce(Response.json({ model: 'openai/gpt-oss-20b', choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(output()) } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
       const result = await openAITransport({ provider: 'groq', baseURL: 'https://api.groq.com/openai/v1', key: 'synthetic-groq-key' }).complete({ ...request(), model: { id: 'openai/gpt-oss-20b', structured: 'json_schema', freeEligible: true }, maxOutputTokens: 600 });
       const [url, options] = z.tuple([z.string(), z.object({ headers: z.object({ Authorization: z.literal('Bearer synthetic-groq-key') }), body: z.string() })]).parse(fetcher.mock.calls[1]);
-      expect(url).toBe('https://api.groq.com/openai/v1/chat/completions'); expect(JSON.parse(options.body)).toMatchObject({ model: 'openai/gpt-oss-20b', max_completion_tokens: 600, reasoning_effort: 'low', include_reasoning: false, response_format: { type: 'json_schema', json_schema: { name: 'aegis_academic_output', strict: true, schema: wireSchema } } });
+      expect(url).toBe('https://api.groq.com/openai/v1/chat/completions'); expect(JSON.parse(options.body)).toMatchObject({ model: 'openai/gpt-oss-20b', max_completion_tokens: 600, reasoning_effort: 'low', include_reasoning: false, response_format: { type: 'json_schema', json_schema: { name: 'aegis_academic_output', strict: true, schema: taskWireSchema('diagnostic', false) } } });
       expect(options.body).not.toContain('"max_tokens"'); expect(JSON.stringify(wireSchema)).toBe(before);
       expect(result).toMatchObject({ output: output(), actualModel: 'openai/gpt-oss-20b', httpStatus: 200, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } });
     } finally { vi.unstubAllGlobals(); }

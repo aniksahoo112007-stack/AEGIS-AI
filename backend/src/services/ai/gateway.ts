@@ -1,10 +1,11 @@
-import { cloudflareValidation } from './cloudflare-validation.js';
+import { taskBudget } from './task-contracts.js';
+import { providerOutputValidation } from './cloudflare-validation.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { providerFailureSchema, providerIdSchema, providerOperationsSchema, providerDiagnosticResultSchema, type ProviderId, type ProviderAttempt, type ProviderFailure } from '@aegis/shared';
 import type { Env } from '../../config/env.js';
 import { aiInputSchema, ProviderError, type AIInput, type AIProvider, type AIResult, type ProviderBudget } from './contracts.js';
-import { compactInput, validateOutput, geminiAdapterTransport, openAITransport, cloudflareTransport, type ProviderAdapter, type RegisteredModel, type RawCompletion } from './transports.js';
+import { compactInput, validateOutput, hasUnsafeOutput, geminiAdapterTransport, openAITransport, cloudflareTransport, type ProviderAdapter, type RegisteredModel, type RawCompletion } from './transports.js';
 
 const csv = (value: string) => value.split(',').map(v => v.trim()).filter(Boolean);
 const identifiers = /^[a-zA-Z0-9_./:+@-]{1,160}$/;
@@ -79,13 +80,14 @@ export class UniversalGateway implements AIProvider {
     const preferred = input.requestScope ? this.workflowPreference.get(input.requestScope) : undefined;
     if (!only && this.env.AI_PROVIDER === 'auto' && preferred && preferred.expiresAt > this.now()) providers.sort((a, b) => Number(b.id === preferred.provider) - Number(a.id === preferred.provider));
     // Independent providers' primary models come before same-provider fallback models.
-    const candidates = [0, 1].flatMap(index => providers.map(adapter => ({ adapter, model: adapter.models[index] })));
+    const candidates: { adapter: ProviderAdapter; model: RegisteredModel | undefined; correction?: NonNullable<ProviderError['validation']> }[] = [0, 1].flatMap(index => providers.map(adapter => ({ adapter, model: adapter.models[index] })));
     if (this.env.AI_PROVIDER !== 'auto' || only) for (let retry = 0; retry < this.env.AI_MAX_RETRIES; retry++) for (const adapter of providers) candidates.push({ adapter, model: adapter.models[0] });
-    let attempts = 0, last: ProviderFailure | null = null;
+    let attempts = 0, reservedOutputTokens = 0, correctionQueued = false, last: ProviderFailure | null = null;
+    const totalTokens = Math.min(this.env.AI_WORKFLOW_MAX_OUTPUT_TOKENS, budget?.maxTotalOutputTokens ?? this.env.AI_WORKFLOW_MAX_OUTPUT_TOKENS);
     const usages: NonNullable<RawCompletion['usage']>[] = [];
     const emit = async (event: ProviderAttempt) => { try { await budget?.onAttempt?.(event); } catch (error) { throw new PersistenceBoundary(error); } };
-    const failure = (code: ProviderFailure): ProviderError => { const error = new ProviderError(code, false); error.attempts = attempts; error.attemptsRecorded = !!budget?.onAttempt; return error; };
-    for (const { adapter, model } of candidates) {
+    const failure = (code: ProviderFailure): ProviderError => { const error = new ProviderError(code, false); error.attempts = attempts; error.reservedOutputTokens = reservedOutputTokens; error.attemptsRecorded = !!budget?.onAttempt; return error; };
+    for (const { adapter, model, correction } of candidates) {
       if (external?.aborted) throw failure('AI_CANCELLED');
       if (this.now() + this.env.AI_MIN_ATTEMPT_MS >= deadline) throw failure('AI_BUDGET_EXHAUSTED');
       const circuit = this.circuits.get(adapter.id)!;
@@ -98,15 +100,17 @@ export class UniversalGateway implements AIProvider {
       }
       if (!model) continue;
       if (attempts >= maxAttempts) { circuit.probing = false; throw failure('AI_BUDGET_EXHAUSTED'); }
+      const task = taskBudget(input.purpose, adapter.id, this.env.AI_TIMEOUT_MS), outputTokens = Math.min(task.outputTokens, budget?.maxOutputTokens ?? task.outputTokens, totalTokens - reservedOutputTokens);
+      if (outputTokens < 100) { circuit.probing = false; throw failure('AI_BUDGET_EXHAUSTED'); }
       const epoch = circuit.epoch, attemptStart = this.now(), controller = new AbortController(), signal = external ? AbortSignal.any([external, controller.signal]) : controller.signal;
-      const remainingMs = Math.max(0, deadline - this.now()), timeout = Math.min(this.env.AI_TIMEOUT_MS, remainingMs);
-      const event: ProviderAttempt = { id: randomUUID(), sequence: (budget?.attemptOffset ?? 0) + attempts + 1, provider: adapter.id, configuredModel: model.id, actualModel: null, upstream: null, state: 'started', startedAt: new Date(attemptStart).toISOString(), completedAt: null, latencyMs: null, error: null, reason: last, remainingAttempts: maxAttempts - attempts - 1, remainingMs, usage: null };
+      const remainingMs = Math.max(0, deadline - this.now()), timeout = Math.min(task.timeoutMs, remainingMs);
+      const event: ProviderAttempt = { id: randomUUID(), sequence: (budget?.attemptOffset ?? 0) + attempts + 1, provider: adapter.id, configuredModel: model.id, actualModel: null, upstream: null, state: 'started', startedAt: new Date(attemptStart).toISOString(), completedAt: null, latencyMs: null, error: null, reason: last, ...(correction ? { correction: true } : {}), outputTokenLimit: outputTokens, remainingAttempts: maxAttempts - attempts - 1, remainingMs, usage: null };
       try { await emit(event); } catch (error) { circuit.probing = false; throw error; }
       if (external?.aborted || this.now() + this.env.AI_MIN_ATTEMPT_MS >= deadline) { circuit.probing = false; throw failure(external?.aborted ? 'AI_CANCELLED' : 'AI_BUDGET_EXHAUSTED'); }
-      attempts++;
+      attempts++; reservedOutputTokens += outputTokens;
       let timer: ReturnType<typeof setTimeout> | undefined, abort: (() => void) | undefined, completion: RawCompletion | undefined;
       try {
-        const pending = adapter.complete({ model, input, signal, maxOutputTokens: Math.min(1200, this.env.AI_WORKFLOW_MAX_OUTPUT_TOKENS, Math.max(1, budget?.maxOutputTokens ?? 1200)), capability });
+        const pending = adapter.complete({ model, input, signal, maxOutputTokens: outputTokens, capability, ...(correction ? { correction } : {}) });
         const boundary = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => { controller.abort(); reject(new ProviderError('AI_TIMEOUT', true)); }, Math.max(1, timeout));
           abort = () => reject(new ProviderError('AI_CANCELLED', false)); external?.addEventListener('abort', abort, { once: true }); if (external?.aborted) abort();
@@ -120,11 +124,14 @@ export class UniversalGateway implements AIProvider {
           const allowed = csv(this.env.OPENROUTER_UPSTREAM_ALLOWLIST).map(v => v.toLowerCase());
           if (completion.upstream && !allowed.includes(completion.upstream.toLowerCase())) throw new ProviderError('AI_PRIVACY_POLICY', false);
         }
+        const rawText = JSON.stringify(completion.output) ?? '';
+        if (hasUnsafeOutput(completion.output) || this.secrets.some(secret => secret.length >= 8 && rawText.includes(secret))) {
+          const unsafe = new ProviderError('AI_SAFETY_BLOCKED', false); unsafe.validation = { stage: 'safety', issues: [{ path: '$', code: 'unsafe_output' }] }; throw unsafe;
+        }
         const actualModel = this.safeIdentifier(completion.actualModel);
         const output = capability === 'structured_academic' ? validateOutput(completion.output, input) : validateOutput({ summary: z.string().trim().min(1).max(2000).parse(completion.output), evidenceIds: [], uncertainty: 'insufficient_data', recommendations: [], requiresHumanApproval: true }, { ...input, evidence: [] });
-        if (this.secrets.some(secret => secret.length >= 8 && JSON.stringify(output).includes(secret))) throw new ProviderError('AI_OUTPUT_VALIDATION_FAILED', false);
         const latency = Math.max(0, this.now() - attemptStart);
-        await emit({ ...event, actualModel, upstream: this.safeIdentifier(completion.upstream, 100), state: 'succeeded', completedAt: new Date(this.now()).toISOString(), latencyMs: latency, remainingMs: Math.max(0, deadline - this.now()), usage: completion.usage, upstreamStatus: completion.httpStatus ?? null });
+        await emit({ ...event, actualModel, upstream: this.safeIdentifier(completion.upstream, 100), state: 'succeeded', error: null, reason: null, fallbackReason: last, completedAt: new Date(this.now()).toISOString(), latencyMs: latency, remainingMs: Math.max(0, deadline - this.now()), usage: completion.usage, upstreamStatus: completion.httpStatus ?? null });
         this.success(circuit, latency, capability === 'structured_academic', epoch); if (last) circuit.fallbacks++;
         if (input.requestScope && !only) {
           for (const [key, value] of this.workflowPreference) if (value.expiresAt <= this.now()) this.workflowPreference.delete(key);
@@ -133,21 +140,27 @@ export class UniversalGateway implements AIProvider {
         }
         if (completion.usage) usages.push(completion.usage);
         const sum = (key: keyof NonNullable<RawCompletion['usage']>) => { const values = usages.map(u => u[key]).filter((v): v is number => v !== null); return values.length ? values.reduce((n, v) => n + v, 0) : null; };
-        return { mode: adapter.id, model: actualModel ?? model.id, output, metrics: { durationMs: this.now() - started, attempts, attemptsRecorded: !!budget?.onAttempt, usage: { inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'), totalTokens: sum('totalTokens') } } };
+        return { mode: adapter.id, model: actualModel ?? model.id, output, metrics: { durationMs: this.now() - started, attempts, attemptsRecorded: !!budget?.onAttempt, reservedOutputTokens, usage: { inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'), totalTokens: sum('totalTokens') } } };
       } catch (error) {
         if (error instanceof PersistenceBoundary) { circuit.probing = false; throw error; }
         const code = category(error, signal.aborted, !!external?.aborted); last = code;
-        if (completion?.usage) usages.push(completion.usage);
-        const validation = adapter.id === 'cloudflare' ? (error instanceof ProviderError ? error.validation : undefined) ?? (completion && capability === 'structured_academic' && code === 'AI_OUTPUT_VALIDATION_FAILED' ? cloudflareValidation(completion.output, input) : undefined) : undefined;
-        await emit({ ...event, actualModel: this.safeIdentifier(completion?.actualModel ?? null), upstream: this.safeIdentifier(completion?.upstream ?? null, 100), state: 'failed', completedAt: new Date(this.now()).toISOString(), latencyMs: Math.max(0, this.now() - attemptStart), error: code, ...(validation ? { validation } : {}), remainingMs: Math.max(0, deadline - this.now()), usage: completion?.usage ?? null, upstreamStatus: completion?.httpStatus ?? (error instanceof ProviderError ? error.upstreamStatus ?? null : null), errorOrigin: error instanceof ProviderError && error.errorOrigin ? error.errorOrigin : completion ? 'validation' : 'transport', retryAfterMs: error instanceof ProviderError ? error.retryAfterMs : 0 });
-        if (mayFailover.has(code)) this.failure(circuit, code, error instanceof ProviderError ? error.retryAfterMs : 0, epoch); else { circuit.probing = false; circuit.lastFailure = code; }
+        const metadata = completion ?? (error instanceof ProviderError ? error.responseMetadata : undefined);
+        if (metadata?.usage) usages.push(metadata.usage);
+        const validation = ['cloudflare', 'groq'].includes(adapter.id) ? (error instanceof ProviderError ? error.validation : undefined) ?? (completion && capability === 'structured_academic' && code === 'AI_OUTPUT_VALIDATION_FAILED' ? providerOutputValidation(completion.output, input) : undefined) : undefined;
+        await emit({ ...event, actualModel: this.safeIdentifier(metadata?.actualModel ?? null), upstream: this.safeIdentifier(metadata?.upstream ?? null, 100), state: 'failed', completedAt: new Date(this.now()).toISOString(), latencyMs: Math.max(0, this.now() - attemptStart), error: code, ...(validation ? { validation } : {}), remainingMs: Math.max(0, deadline - this.now()), usage: metadata?.usage ?? null, upstreamStatus: metadata?.httpStatus ?? (error instanceof ProviderError ? error.upstreamStatus ?? null : null), errorOrigin: error instanceof ProviderError && error.errorOrigin ? error.errorOrigin : completion ? 'validation' : 'transport', retryAfterMs: error instanceof ProviderError ? error.retryAfterMs : 0 });
+        if (validation?.stage === 'safety' || validation?.stage === 'refusal') { circuit.probing = false; throw failure('AI_SAFETY_BLOCKED'); }
+        const taskFailure = code === 'AI_OUTPUT_VALIDATION_FAILED' || code === 'AI_INVALID_RESPONSE' && validation !== undefined && ['json', 'truncation'].includes(validation.stage);
+        if (mayFailover.has(code) && !taskFailure) this.failure(circuit, code, error instanceof ProviderError ? error.retryAfterMs : 0, epoch); else { circuit.probing = false; circuit.lastFailure = code; }
+        if (!correctionQueued && validation && ['contract', 'json', 'truncation'].includes(validation.stage) && mayFailover.has(code) && attempts < maxAttempts && totalTokens - reservedOutputTokens >= 100 && this.now() + this.env.AI_MIN_ATTEMPT_MS < deadline) {
+          candidates.push({ adapter, model, correction: validation }); correctionQueued = true;
+        }
         if (!mayFailover.has(code)) throw failure(code);
       } finally { clearTimeout(timer); if (abort) external?.removeEventListener('abort', abort); controller.abort(); }
     }
     throw failure('AI_ALL_PROVIDERS_UNAVAILABLE');
   }
   describe() {
-    return providerOperationsSchema.parse({ measuredAt: new Date(this.now()).toISOString(), selection: this.env.AI_PROVIDER, priority: csv(this.env.AI_PROVIDER_ORDER), freeOnly: this.env.AI_FREE_ONLY, dataPolicy: this.env.AI_DATA_POLICY, healthScope: 'process_local', limits: { maxAttempts: this.env.AI_WORKFLOW_MAX_CALLS, attemptTimeoutMs: this.env.AI_TIMEOUT_MS, workflowTimeoutMs: this.env.AI_WORKFLOW_TIMEOUT_MS, circuitThreshold: this.env.AI_CIRCUIT_THRESHOLD, circuitCooldownMs: this.env.AI_CIRCUIT_COOLDOWN_MS }, providers: [...this.adapters.values()].map(adapter => {
+    return providerOperationsSchema.parse({ measuredAt: new Date(this.now()).toISOString(), selection: this.env.AI_PROVIDER, priority: csv(this.env.AI_PROVIDER_ORDER), freeOnly: this.env.AI_FREE_ONLY, dataPolicy: this.env.AI_DATA_POLICY, healthScope: 'process_local', taskBudgets: ['diagnostic', 'practice', 'evaluate', 'recovery', 'intervention'].map(purpose => ({ purpose, groqTimeoutMs: taskBudget(aiInputSchema.shape.purpose.unwrap().parse(purpose), 'groq', this.env.AI_TIMEOUT_MS).timeoutMs, cloudflareTimeoutMs: taskBudget(aiInputSchema.shape.purpose.unwrap().parse(purpose), 'cloudflare', this.env.AI_TIMEOUT_MS).timeoutMs, outputTokens: taskBudget(aiInputSchema.shape.purpose.unwrap().parse(purpose), 'groq', this.env.AI_TIMEOUT_MS).outputTokens })), limits: { maxAttempts: this.env.AI_WORKFLOW_MAX_CALLS, attemptTimeoutMs: this.env.AI_TIMEOUT_MS, workflowTimeoutMs: this.env.AI_WORKFLOW_TIMEOUT_MS, circuitThreshold: this.env.AI_CIRCUIT_THRESHOLD, circuitCooldownMs: this.env.AI_CIRCUIT_COOLDOWN_MS }, providers: [...this.adapters.values()].map(adapter => {
       const c = this.circuits.get(adapter.id)!;
       const state = !adapter.configured ? 'not_configured' : !adapter.enabled || !adapter.approved || !adapter.models.some(m => (!this.env.AI_FREE_ONLY && this.env.AI_ALLOW_PAID || m.freeEligible) && m.structured !== 'none') ? 'disabled' : c.authBlocked ? 'unavailable' : c.state === 'half_open' ? 'recovering' : c.lastFailure === 'AI_RATE_LIMIT' && this.now() < c.until ? 'rate_limited' : c.lastFailure === 'AI_QUOTA_EXHAUSTED' && this.now() < c.until ? 'quota_exhausted' : c.state === 'open' ? 'circuit_open' : c.lastFailure ? 'degraded' : c.lastSuccessAt && this.now() - Date.parse(c.lastSuccessAt) < 300000 ? 'healthy' : 'configured_untested';
       const diagnosticStart = this.diagnosticStarts.get(adapter.id);

@@ -1,6 +1,7 @@
+import { toolInputFailure, ToolInputValidationError } from '../agents/tool-validation.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { agentOutputSchema, providerIdSchema, providerFailureSchema, providerOperationsSchema, providerDiagnosticRequestSchema, providerDiagnosticResultSchema, workflowStartSchema, workflowRunSchema, workflowDetailSchema, workflowPageSchema, workflowEventSchema, workflowResultSchema, proposalSchema, proposalPageSchema, workflowDecisionSchema, practicePublicSchema, practiceSubmitSchema, agentOperationsSchema, workflowEvidenceGroupSchema, agentConfigurationSchema, pageQuerySchema, attendanceMetrics, type WorkflowStart, type WorkflowRun, type twinResponseSchema, type AgentOutput } from '@aegis/shared';
+import { practiceHistorySchema, practiceHistoryQuerySchema, practiceAssessmentDraftSchema, toolInputValidationSchema, agentOutputSchema, providerIdSchema, providerFailureSchema, providerOperationsSchema, providerDiagnosticRequestSchema, providerDiagnosticResultSchema, workflowStartSchema, workflowRunSchema, workflowDetailSchema, workflowPageSchema, workflowEventSchema, workflowResultSchema, proposalSchema, proposalPageSchema, workflowDecisionSchema, practicePublicSchema, practiceSubmitSchema, agentOperationsSchema, workflowEvidenceGroupSchema, agentConfigurationSchema, pageQuerySchema, attendanceMetrics, type WorkflowStart, type WorkflowRun, type twinResponseSchema, type AgentOutput } from '@aegis/shared';
 import type { AcademicReader, AcademicStore, AcademicTransaction } from './academic-store.js';
 import type { Principal } from '../middleware/auth.js';
 import type { WriteContext } from './command-center.js';
@@ -32,7 +33,9 @@ const proposalRecordSchema = proposalSchema.extend({ institutionId: id, ownerId:
 const practiceRecordSchema = z.object({ id, runId: id, institutionId: id, ownerId: id, studentId: id, topic: z.string(), difficulty: z.string(), questions: z.array(z.object({ id, prompt: z.string() })).min(1).max(3), providerMode: providerIdSchema, submitted: z.boolean(), createdAt: z.string(), evidenceFingerprint: z.string(), command: workflowStartSchema, access: runRecordSchema.shape.access });
 const leaseSchema = z.object({ runId: id, expiresAt: z.number() });
 const budgetSchema = z.object({ leases: z.array(leaseSchema).max(20).default([]), starts: z.array(z.number()).max(20).default([]) });
-const zeroUsage = { tools: 0, modelRequests: 0, modelAttempts: 0, reservedAttempts: 0, reportedInputTokens: null, reportedOutputTokens: null, reportedTotalTokens: null, usageComplete: true, durationMs: null };
+const recoverableEvaluation = new Set(['AI_TIMEOUT', 'AI_NETWORK_ERROR', 'AI_PROVIDER_UNAVAILABLE', 'AI_ALL_PROVIDERS_UNAVAILABLE', 'AI_OUTPUT_VALIDATION_FAILED', 'AI_INVALID_OUTPUT', 'AI_BUDGET_EXHAUSTED', 'AI_WORKFLOW_EXPIRED']);
+const canRecoverEvaluation = (run: WorkflowRun) => recoverableEvaluation.has(run.error?.code ?? '') && !run.providerAttempts.some(attempt => attempt.state === 'failed' && (['AI_AUTH_ERROR', 'AI_PERMISSION_DENIED', 'AI_PRIVACY_POLICY', 'AI_COST_POLICY', 'AI_SAFETY_BLOCKED'].includes(attempt.error ?? '') || attempt.validation?.stage === 'safety' || attempt.validation?.stage === 'refusal') || attempt.state === 'skipped' && ['privacy_policy', 'cost_policy', 'not_approved', 'misconfigured_credentials'].includes(attempt.reason ?? ''));
+const zeroUsage = { reservedOutputTokens: 0, tools: 0, modelRequests: 0, modelAttempts: 0, reservedAttempts: 0, reportedInputTokens: null, reportedOutputTokens: null, reportedTotalTokens: null, usageComplete: true, durationMs: null };
 export class WorkflowRepository {
   private jobs = new Map<string, Promise<void>>();
   private controllers = new Map<string, AbortController>();
@@ -72,7 +75,7 @@ export class WorkflowRepository {
     }
     return z.array(workflowEvidenceGroupSchema).max(50).parse(groups);
   }
-  async start(actor: Principal, input: WorkflowStart, context: WriteContext) {
+  async start(actor: Principal, input: WorkflowStart, context: WriteContext, recovery?: { previousRunId: string }) {
     if (!this.enabled()) throw new ApiError(503, 'AI_WORKFLOWS_DISABLED', 'Agent workflows are disabled for this deployment.');
     const command = workflowStartSchema.parse(input), access = await this.dependencies.access(this.store, actor, command);
     const studentProfile = await this.store.get(`users/${access.studentId}`), classroom = access.classroomId ? await this.store.get(`classrooms/${access.classroomId}`) : null;
@@ -108,15 +111,26 @@ export class WorkflowRepository {
         if (prior.ownerId !== actor.uid || prior.institutionId !== access.institutionId || prior.access.subjectIds.some(subject => !access.subjectIds.includes(subject))) throw denied();
         return { run: prior, fresh: false };
       }
+      let recoveredAttempt: Record<string, unknown> | null = null;
+      let evaluationRuns: string[] = [];
       if (command.workflow === 'practice_evaluation') {
         await this.practiceRecord(actor, command.practiceId!, tx);
         const attempt = await tx.get(`agentPracticeAttempts/${command.practiceId}`);
         if (attempt) {
-          if (attempt.data.responseHash === hash(command.responses)) {
-            const existingRun = await tx.get(`agentWorkflowRuns/${id.parse(attempt.data.runId)}`);
-            if (existingRun) return { run: runRecordSchema.parse(existingRun.data), fresh: false };
+          if (attempt.data.ownerId !== actor.uid || attempt.data.institutionId !== access.institutionId || attempt.data.practiceId !== command.practiceId) throw denied();
+          if (attempt.data.responseHash !== hash(command.responses)) throw new ApiError(409, 'AI_PRACTICE_SUBMITTED', 'This assessment already has an immutable submission. Review the saved responses.');
+          const existingRun = await tx.get(`agentWorkflowRuns/${id.parse(attempt.data.runId)}`);
+          if (!existingRun) throw changed();
+          const prior = runRecordSchema.parse(existingRun.data);
+          if (prior.ownerId !== actor.uid || prior.institutionId !== access.institutionId || prior.command.practiceId !== command.practiceId) throw denied();
+          if (!recovery || recovery.previousRunId !== prior.id || active(prior.status) || prior.status === 'completed' || attempt.data.status === 'completed') {
+            if (recovery) tx.create(`agentWorkflowIdempotency/${operationKey}`, { institutionId: access.institutionId, actorId: actor.uid, requestHash, runId: prior.id, createdAt: new Date(now).toISOString() });
+            return { run: prior, fresh: false };
           }
-          throw new ApiError(409, 'AI_PRACTICE_SUBMITTED', 'This practice assessment already has a submission. Review its result or generate a new assessment.');
+          if (!['failed', 'expired'].includes(prior.status) || !canRecoverEvaluation(prior)) throw new ApiError(409, 'AI_EVALUATION_NOT_RECOVERABLE', 'This evaluation cannot be retried safely. Saved answers remain available; generate new practice or request support.');
+          evaluationRuns = z.array(id).min(1).max(3).parse(attempt.data.evaluationRuns ?? [prior.id]);
+          if (evaluationRuns.length >= 3) throw new ApiError(409, 'AI_EVALUATION_RETRY_LIMIT', 'The two explicit evaluation retries are exhausted. Saved responses remain available.');
+          recoveredAttempt = attempt.data;
         }
       }
       const existing = await tx.get(`agentActiveRequests/${dedupeKey}`);
@@ -133,7 +147,11 @@ export class WorkflowRepository {
       const run = runRecordSchema.parse({ id: runId, scope, workflow: command.workflow, status: 'queued', providerMode: 'deterministic', model: null, createdAt: at, startedAt: null, completedAt: null, leaseExpiresAt: new Date(expiresAt).toISOString(), evidenceFingerprint: twin.fingerprint, evidenceIds: [...new Set(evidenceGroups.flatMap(g => g.sourceIds))].slice(0, 50), evidenceGroups, selectedAgents: ['guardian'], eventCount: 0, usage: zeroUsage, result: null, error: null, institutionId: access.institutionId, ownerId: actor.uid, studentId: access.studentId, requestId: context.requestId, command, access, requestHash, dedupeKey });
       context.signal.throwIfAborted();
       tx.create(`agentWorkflowRuns/${runId}`, record(run));
-      if (command.workflow === 'practice_evaluation') tx.create(`agentPracticeAttempts/${command.practiceId}`, record({ institutionId: access.institutionId, ownerId: actor.uid, runId, practiceId: command.practiceId, status: 'grading', responseHash: hash(command.responses), responses: command.responses, createdAt: at, evaluation: null }));
+      if (command.workflow === 'practice_evaluation') {
+        if (recoveredAttempt) tx.set(`agentPracticeAttempts/${command.practiceId}`, record({ ...recoveredAttempt, runId, status: 'grading', evaluation: null, evaluationRuns: [...evaluationRuns, runId] }));
+        else tx.create(`agentPracticeAttempts/${command.practiceId}`, record({ institutionId: access.institutionId, ownerId: actor.uid, runId, practiceId: command.practiceId, status: 'grading', responseHash: hash(command.responses), responses: command.responses, createdAt: at, evaluation: null, evaluationRuns: [runId] }));
+        tx.create(`agentPracticeEvaluationRuns/${runId}`, { runId, practiceId: command.practiceId, institutionId: access.institutionId, ownerId: actor.uid, previousRunId: recovery?.previousRunId ?? null, createdAt: at });
+      }
       tx.create(`agentWorkflowIdempotency/${operationKey}`, { institutionId: access.institutionId, actorId: actor.uid, requestHash, runId, createdAt: at });
       tx.set(`agentActiveRequests/${dedupeKey}`, { institutionId: access.institutionId, runId, expiresAt });
       tx.set(`agentExecutionBudgets/${userKey}`, { institutionId: access.institutionId, leases: [...userLeases, { runId, expiresAt }], starts: [...starts, now] });
@@ -174,12 +192,12 @@ export class WorkflowRepository {
       tx.set(`agentWorkflowRuns/${runId}`, record(result)); return result;
     });
   }
-  private async event(runId: string, type: z.infer<typeof workflowEventSchema>['type'], agent: z.infer<typeof workflowEventSchema>['agent'], message: string, tool: string | null = null) {
+  private async event(runId: string, type: z.infer<typeof workflowEventSchema>['type'], agent: z.infer<typeof workflowEventSchema>['agent'], message: string, tool: string | null = null, toolValidation?: z.infer<typeof toolInputValidationSchema>) {
     return this.update(runId, (run, tx) => {
       if (!active(run.status)) throw new ApiError(409, 'AI_RUN_NOT_ACTIVE', 'The workflow is no longer active.');
       if (Date.now() >= Date.parse(run.leaseExpiresAt)) throw new ApiError(408, 'AI_WORKFLOW_EXPIRED', 'The workflow lease expired.');
       const sequence = run.eventCount + 1, eventId = `${runId}-${String(sequence).padStart(3, '0')}`;
-      tx.create(`agentWorkflowEvents/${eventId}`, record({ ...workflowEventSchema.parse({ id: eventId, sequence, at: new Date().toISOString(), type, agent, tool, message }), runId, institutionId: run.institutionId, ownerId: run.ownerId }));
+      tx.create(`agentWorkflowEvents/${eventId}`, record({ ...workflowEventSchema.parse({ id: eventId, sequence, at: new Date().toISOString(), type, agent, tool, message, ...(toolValidation ? { toolValidation } : {}) }), runId, institutionId: run.institutionId, ownerId: run.ownerId }));
       return { ...run, eventCount: sequence, ...(type === 'workflow_started' ? { status: 'running' as const, startedAt: new Date().toISOString() } : {}) };
     });
   }
@@ -254,7 +272,13 @@ export class WorkflowRepository {
         return { ...run, usage: { ...run.usage, tools: run.usage.tools + 1 } };
       });
       const definition = agentToolRegistry.get(name);
-      if (!definition || !definition.input.safeParse(input).success) throw new ApiError(400, 'AI_TOOL_INPUT', 'The requested tool input is invalid.');
+      if (!definition) throw new ApiError(400, 'AI_TOOL_INPUT', 'The requested tool input is invalid.');
+      const parsedInput = definition.input.safeParse(input);
+      if (!parsedInput.success) {
+        const error = toolInputFailure('AI_TOOL_INPUT', name, input, parsedInput.error);
+        await this.event(initial.id, 'validation_failed', agent, 'Tool input validation failed; only safe paths and codes are recorded.', name, error.toolValidation);
+        throw error;
+      }
       await check();
       await this.event(initial.id, 'tool_validated', agent, 'Input schema and current academic scope validated.', name);
       const result = await executeAgentTool(name, input, context);
@@ -267,25 +291,29 @@ export class WorkflowRepository {
     };
     const model = async (purpose: NonNullable<Parameters<AIProvider['generate']>[0]['purpose']>, practiceResponses?: Parameters<AIProvider['generate']>[0]['practiceResponses']) => {
       await check();
-      let reserved = 0;
+      let reserved = 0, reservedTokens = 0;
       await this.update(initial.id, run => {
         if (!active(run.status)) throw changed();
         const remaining = this.env.AI_WORKFLOW_MAX_CALLS - run.usage.reservedAttempts;
         if (remaining <= 0) throw new ApiError(429, 'AI_MODEL_BUDGET', 'The workflow model-call budget is exhausted.');
+        const remainingTokens = this.env.AI_WORKFLOW_MAX_OUTPUT_TOKENS - run.usage.reservedOutputTokens;
         const later = purpose === 'diagnostic' && ['recovery_plan', 'faculty_support'].includes(initial.command.workflow) ? 1 : 0;
+        reservedTokens = remainingTokens - (later ? Math.min(1800, Math.floor(remainingTokens / 2)) : 0);
+        if (reservedTokens < 100) throw new ApiError(429, 'AI_MODEL_BUDGET', 'The shared output-token reservation is exhausted.');
         reserved = this.env.AI_PROVIDER === 'auto' ? Math.max(1, remaining - later) : Math.min(this.env.AI_MAX_RETRIES + 1, Math.max(1, remaining - later));
-        return { ...run, providerMode: this.env.AI_PROVIDER === 'auto' ? run.providerMode : this.env.AI_PROVIDER, model: this.env.AI_PROVIDER === 'mock' ? 'deterministic-local-mock' : run.model, usage: { ...run.usage, modelRequests: run.usage.modelRequests + 1, reservedAttempts: run.usage.reservedAttempts + reserved } };
+        return { ...run, providerMode: this.env.AI_PROVIDER === 'auto' ? run.providerMode : this.env.AI_PROVIDER, model: this.env.AI_PROVIDER === 'mock' ? 'deterministic-local-mock' : run.model, usage: { ...run.usage, modelRequests: run.usage.modelRequests + 1, reservedOutputTokens: run.usage.reservedOutputTokens + reservedTokens, reservedAttempts: run.usage.reservedAttempts + reserved } };
       });
       signal.throwIfAborted();
       const attemptOffset = (await this.load(actor, initial.id)).usage.modelAttempts;
       const targetProfile = await this.store.get(`users/${initial.studentId}`);
       const protectedValues = [...new Set([actor.profile.email, actor.profile.displayName, initial.scope?.student, targetProfile?.data.email].filter((value): value is string => typeof value === 'string' && value.length >= 3 && value.length <= 320))];
-      const response = await this.provider.generate({ protectedValues, dataClass: actor.profile.synthetic && this.env.AI_SYNTHETIC_INSTITUTIONS.split(',').map(v => v.trim()).includes(initial.institutionId) ? 'synthetic' : 'institutional', institutionId: initial.institutionId, subjectRef: initial.studentId, requestScope: initial.id, purpose,
+      let response: AIResult;
+      try { response = await this.provider.generate({ protectedValues, dataClass: actor.profile.synthetic && this.env.AI_SYNTHETIC_INSTITUTIONS.split(',').map(v => v.trim()).includes(initial.institutionId) ? 'synthetic' : 'institutional', institutionId: initial.institutionId, subjectRef: initial.studentId, requestScope: initial.id, purpose,
         evidence: initial.evidenceGroups.map(e => ({ id: e.id, metric: e.metric, value: e.value, kind: e.kind, subjectAlias: e.subjectAlias, observedAt: e.observedAt })), topic: initial.command.topic, difficulty: initial.command.difficulty,
         goals: actor.role === 'student' ? twin.snapshot.goals.filter(g => g.status === 'active').slice(0, 10).map(g => ({ kind: g.kind, target: g.target, progress: g.progress })) : [],
         analysis: outputs.filter(o => o.agent === 'diagnostic').flatMap(o => o.findings).slice(0, 10),
         practiceResponses,
-      }, signal, { maxAttempts: Math.max(1, reserved), maxOutputTokens: Math.min(1200, Math.floor(this.env.AI_WORKFLOW_MAX_OUTPUT_TOKENS / this.env.AI_WORKFLOW_MAX_CALLS)), deadlineAt: Date.parse(initial.leaseExpiresAt) - 5000 - this.env.AI_COMPLETION_RESERVE_MS, attemptOffset,
+      }, signal, { maxAttempts: Math.max(1, reserved), maxOutputTokens: Math.min(1800, reservedTokens), maxTotalOutputTokens: reservedTokens, deadlineAt: Date.parse(initial.leaseExpiresAt) - 5000 - this.env.AI_COMPLETION_RESERVE_MS, attemptOffset,
         onAttempt: async attempt => {
           await check();
           await this.update(initial.id, run => {
@@ -298,13 +326,25 @@ export class WorkflowRepository {
               usage: { ...run.usage, modelAttempts: run.usage.modelAttempts + (fresh && attempt.state === 'started' ? 1 : 0), reportedInputTokens: settled && previous?.completedAt === null ? add(run.usage.reportedInputTokens, attempt.usage?.inputTokens) : run.usage.reportedInputTokens, reportedOutputTokens: settled && previous?.completedAt === null ? add(run.usage.reportedOutputTokens, attempt.usage?.outputTokens) : run.usage.reportedOutputTokens, reportedTotalTokens: settled && previous?.completedAt === null ? add(run.usage.reportedTotalTokens, attempt.usage?.totalTokens) : run.usage.reportedTotalTokens, usageComplete: recorded.length > 0 && recorded.every(value => value.completedAt !== null && value.usage?.totalTokens !== null && value.usage?.totalTokens !== undefined) } };
           });
           const type = attempt.state === 'skipped' ? 'provider_skipped' : attempt.state === 'started' ? 'provider_attempt_started' : attempt.state === 'failed' ? 'provider_attempt_failed' : 'provider_attempt_succeeded';
-          if (attempt.state === 'started' && attempt.reason) await this.event(initial.id, 'provider_failover', agent, 'Primary AI temporarily unavailable. Switching to another approved provider within the same execution budget.');
+          if (attempt.state === 'started' && attempt.reason && !attempt.correction) await this.event(initial.id, 'provider_failover', agent, 'An approved fallback attempt is starting within the same execution budget.');
           await this.event(initial.id, type, agent, attempt.state === 'skipped' ? `${attempt.provider} skipped: ${attempt.reason}. No inference request was sent.` : attempt.state === 'failed' ? `${attempt.provider} attempt failed: ${attempt.error}.` : attempt.state === 'succeeded' ? `${attempt.provider} returned validated structured output.` : `${attempt.provider} selected for an authorized structured interpretation.`);
         },
       });
+      } catch (error) {
+        if (error instanceof ProviderError) await this.update(initial.id, run => active(run.status) ? { ...run, usage: { ...run.usage, reservedAttempts: Math.max(0, run.usage.reservedAttempts - reserved + (error.attempts ?? reserved)), reservedOutputTokens: Math.max(0, run.usage.reservedOutputTokens - reservedTokens + (error.reservedOutputTokens ?? reservedTokens)) } } : run);
+        throw error;
+      }
       await this.recordUsage(initial.id, response);
-      await this.update(initial.id, run => ({ ...run, usage: { ...run.usage, reservedAttempts: Math.max(0, run.usage.reservedAttempts - reserved + response.metrics.attempts) } }));
+      await this.update(initial.id, run => ({ ...run, usage: { ...run.usage, reservedAttempts: Math.max(0, run.usage.reservedAttempts - reserved + response.metrics.attempts), reservedOutputTokens: Math.max(0, run.usage.reservedOutputTokens - reservedTokens + (response.mode === 'mock' ? 0 : response.metrics.reservedOutputTokens ?? Math.min(reservedTokens, response.metrics.attempts * Math.min(1800, reservedTokens)))) } }));
       const output = this.validateModel(response.output, initial.evidenceGroups.map(e => e.id));
+      if (purpose === 'practice') {
+        const payload = { questions: output.questions }, draft = practiceAssessmentDraftSchema.safeParse(payload);
+        if (!draft.success) {
+          const error = toolInputFailure('AI_EXAMINER_OUTPUT', 'createPracticeAssessmentDraft', payload, draft.error);
+          await this.event(initial.id, 'validation_failed', agent, 'Provider output passed general validation but failed the required Examiner draft contract.', 'createPracticeAssessmentDraft', error.toolValidation);
+          throw error;
+        }
+      }
       await check();
       await this.event(initial.id, 'model_completed', agent, response.mode === 'mock' ? 'Explicit mock-provider result validated; no Gemini request occurred.' : 'Provider response and evidence references validated.');
       return output;
@@ -345,7 +385,7 @@ export class WorkflowRepository {
       if (initial.command.workflow === 'practice') {
         await begin('examiner'); await tool('getAvailableTopicEvidence', {});
         const output = await model('practice');
-        const draft = z.object({ questions: z.array(z.object({ prompt: z.string(), referenceAnswer: z.string(), rubric: z.string() })).min(1).max(3) }).parse(await tool('createPracticeAssessmentDraft', { questions: output.questions }));
+        const draft = practiceAssessmentDraftSchema.parse(await tool('createPracticeAssessmentDraft', { questions: output.questions }));
         questions = draft.questions;
         await add('examiner', 'A non-official practice assessment was generated for the explicitly selected topic. Answer keys remain private until submission.', output.evidenceIds, ['AI-generated practice is not an institutional examination or verified topic mastery.', 'No syllabus coverage or external resource availability is invented.']);
       }
@@ -360,6 +400,7 @@ export class WorkflowRepository {
       await check();
       const current = await this.dependencies.twin(actor, initial.command.selection);
       if (this.fingerprint(current, initial.command) !== initial.evidenceFingerprint) throw changed();
+      await this.event(initial.id, 'persistence_started', agent, 'Validated workflow output is entering its authorization-fenced persistence transaction.');
       await this.finish(actor, initial, outputs, calculated, proposed, questions, evaluation, performanceScenario);
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -367,7 +408,7 @@ export class WorkflowRepository {
       await Promise.race([work(), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new ApiError(408, 'AI_WORKFLOW_EXPIRED', 'The total workflow deadline was reached.')); }, this.env.AI_WORKFLOW_TIMEOUT_MS); })]);
     } catch (error) {
       if (error instanceof ProviderError && error.attempts !== undefined && !error.attemptsRecorded) await this.update(initial.id, run => ({ ...run, usage: { ...run.usage, modelAttempts: run.usage.modelAttempts + (error.attempts ?? 0), usageComplete: false } }));
-      const failure = error instanceof ApiError ? { code: error.code, message: error.message } : error instanceof ProviderError ? { code: error.code, message: error.code === 'AI_QUOTA_EXHAUSTED' ? 'Gemini quota is exhausted. No mock fallback occurred. Wait or review provider quota before starting another explicit run.' : error.code === 'AI_TIMEOUT' ? 'The AI provider timed out within its request budget.' : 'The AI provider is unavailable or its output failed validation. No unvalidated result was published.' } : { code: 'AI_EXECUTION_FAILED', message: 'The workflow could not complete safely. No official academic records were changed.' };
+      const failure = error instanceof ApiError ? { code: error.code, message: error.message, ...(error instanceof ToolInputValidationError ? { toolValidation: error.toolValidation } : {}) } : error instanceof ProviderError ? { code: error.code, message: error.code === 'AI_QUOTA_EXHAUSTED' ? 'An approved AI service reached its quota. No mock fallback occurred. Wait or review quota before another eligible execution.' : error.code === 'AI_TIMEOUT' ? 'The AI provider timed out within its request budget.' : 'The AI provider is unavailable or its output failed validation. No unvalidated result was published.' } : { code: 'AI_EXECUTION_FAILED', message: 'The workflow could not complete safely. No official academic records were changed.' };
       if (failure.code === 'AI_INVALID_OUTPUT' || error instanceof z.ZodError) { try { await this.event(initial.id, 'validation_failed', agent, 'Structured output validation failed; the unsafe result was not published.'); } catch { /* The lease may already be terminal. */ } }
       await this.terminal(initial.id, failure.code === 'AI_WORKFLOW_EXPIRED' ? 'expired' : signal.aborted ? 'cancelled' : 'failed', failure, actor);
     } finally { clearTimeout(timer); controller.abort(); await this.release(initial); }
@@ -489,7 +530,45 @@ export class WorkflowRepository {
   }
   async practice(actor: Principal, practiceId: string) {
     const draft = await this.practiceRecord(actor, practiceId), attempt = await this.store.get(`agentPracticeAttempts/${draft.id}`);
-    return practicePublicSchema.parse({ id: draft.id, runId: draft.runId, topic: draft.topic, difficulty: draft.difficulty, providerMode: draft.providerMode, official: false, questions: draft.questions, submitted: draft.submitted, evaluation: draft.submitted && attempt?.data.status === 'completed' ? attempt.data.evaluation : null });
+    let status: 'unattempted' | 'pending' | 'failed' | 'evaluated' = draft.submitted ? 'failed' : 'unattempted';
+    let submission: z.infer<typeof practicePublicSchema>['submission'] = null;
+    if (attempt) {
+      if (attempt.data.ownerId !== actor.uid || attempt.data.institutionId !== actor.institutionId || attempt.data.practiceId !== draft.id) throw denied();
+      const runId = id.parse(attempt.data.runId), run = (await this.detail(actor, runId)).run;
+      if (run.workflow !== 'practice_evaluation') throw denied();
+      const raw = await this.load(actor, runId);
+      if (raw.command.practiceId !== draft.id) throw denied();
+      status = draft.submitted && attempt.data.status === 'completed' && run.status === 'completed' ? 'evaluated' : active(run.status) ? 'pending' : 'failed';
+      submission = { runId, leaseExpiresAt: run.leaseExpiresAt, createdAt: z.string().parse(attempt.data.createdAt), answers: z.array(z.object({ questionId: id, response: z.string().max(2000) })).max(3).parse(attempt.data.responses), canRetry: status === 'failed' && ['failed', 'expired'].includes(run.status) && canRecoverEvaluation(run) && z.array(id).parse(attempt.data.evaluationRuns ?? [run.id]).length < 3, retryCount: Math.max(0, z.array(id).parse(attempt.data.evaluationRuns ?? [run.id]).length - 1), error: status === 'failed' ? run.error?.message ?? 'Evaluation did not complete. Your saved responses are retained.' : null };
+    }
+    return practicePublicSchema.parse({ id: draft.id, runId: draft.runId, topic: draft.topic, difficulty: draft.difficulty, providerMode: draft.providerMode, official: false, createdAt: draft.createdAt, subjectId: draft.command.subjectId ?? null, questions: draft.questions, submitted: !!attempt || draft.submitted, status, submission, evaluation: status === 'evaluated' ? attempt?.data.evaluation : null });
+  }
+  async practiceHistory(actor: Principal, input: z.input<typeof practiceHistoryQuerySchema>) {
+    const institutionId = await this.dependencies.authorize(this.store, actor, ['student']), query = practiceHistoryQuerySchema.parse(input);
+    const rows = await this.store.query({ collection: 'agentPracticeDrafts', filters: [eq('institutionId', institutionId), eq('ownerId', actor.uid)], order: { field: 'createdAt', direction: 'desc' }, limit: 1001 });
+    const records: z.infer<typeof practicePublicSchema>[] = [];
+    for (const row of rows.slice(0, 1000)) {
+      try { records.push(await this.practice(actor, row.id)); }
+      catch (error) { if (!(error instanceof ApiError && error.status === 403)) throw error; }
+    }
+    records.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || b.id.localeCompare(a.id));
+    const filtered = records.filter(item => (!query.topic || item.topic.toLowerCase().includes(query.topic.toLowerCase())) && (!query.subjectId || item.subjectId === query.subjectId) && (!query.difficulty || item.difficulty === query.difficulty));
+    const index = query.after ? filtered.findIndex(item => item.id === query.after) : -1;
+    if (query.after && index < 0) throw new ApiError(400, 'AI_PRACTICE_CURSOR', 'History changed. Refresh from the first page.');
+    const page = filtered.slice(index + 1, index + 1 + query.limit);
+    const counts = { generated: records.length, evaluated: 0, pending: 0, failed: 0, unattempted: 0 };
+    for (const item of records) counts[item.status]++;
+    const subjects = new Map<string, string>();
+    for (const item of records) if (item.subjectId && !subjects.has(item.subjectId)) { const subject = await this.store.get(`subjects/${item.subjectId}`); if (subject?.data.institutionId === institutionId) subjects.set(item.subjectId, z.string().parse(subject.data.name)); }
+    return practiceHistorySchema.parse({ items: page.map(({ questions: _questions, evaluation: _evaluation, submission: _submission, ...item }) => item), counts, subjects: [...subjects].slice(0, 100).map(([id, name]) => ({ id, name })), nextCursor: index + 1 + page.length < filtered.length ? page.at(-1)?.id : null, limited: rows.length > 1000, scope: rows.length > 1000 ? 'Metrics and filters cover the newest 1000 currently authorized drafts.' : 'Metrics cover all currently authorized saved drafts.' });
+  }
+  async recoverPractice(actor: Principal, practiceId: string, context: WriteContext, operationId?: string) {
+    const saved = await this.practice(actor, practiceId);
+    if (!saved.submission) throw new ApiError(409, 'AI_PRACTICE_NOT_SUBMITTED', 'No saved submission is available.');
+    const run = await this.load(actor, saved.submission.runId);
+    if (!operationId || saved.status === 'evaluated' || run.command.operationId === operationId) return workflowRunSchema.parse(run);
+    if (!active(run.status) && !saved.submission.canRetry) throw new ApiError(409, 'AI_EVALUATION_NOT_RECOVERABLE', 'This execution cannot be restarted safely. Saved answers remain available.');
+    return this.start(actor, workflowStartSchema.parse({ ...run.command, operationId, responses: saved.submission.answers }), context, { previousRunId: run.id });
   }
   async submitPractice(actor: Principal, practiceId: string, input: z.infer<typeof practiceSubmitSchema>, context: WriteContext) {
     const command = practiceSubmitSchema.parse(input), practice = await this.practiceRecord(actor, practiceId);

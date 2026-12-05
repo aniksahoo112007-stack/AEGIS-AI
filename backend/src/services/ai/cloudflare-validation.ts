@@ -1,3 +1,4 @@
+import { taskOutputSchema } from './task-contracts.js';
 import { z } from 'zod';
 import { agentOutputSchema, providerValidationSchema } from '@aegis/shared';
 import type { AIInput } from './contracts.js';
@@ -14,18 +15,18 @@ const atPath = (raw: unknown, path: readonly PropertyKey[]): unknown => {
   return value;
 };
 
-// Called only for Cloudflare failures. Never retain Zod messages, values,
+// Called only after an authoritative Groq or Cloudflare validation failure. Never retain Zod messages, values,
 // unknown property names, provider text, identifiers or credential fragments.
-export function cloudflareValidation(raw: unknown, input: AIInput): Report {
+export function providerOutputValidation(raw: unknown, input: AIInput): Report {
   const object = z.record(z.string(), z.unknown()).safeParse(raw);
   const value = object.success ? Object.fromEntries(Object.entries(object.data).filter(([key, item]) => item !== null || !['findings', 'tasks', 'questions', 'practiceFeedback'].includes(key))) : raw;
-  const parsed = agentOutputSchema.safeParse(value);
+  const parsed = taskOutputSchema(input.purpose).safeParse(value);
   if (!parsed.success) return providerValidationSchema.parse({ stage: 'contract', issues: parsed.error.issues.slice(0, 12).map(issue => {
     const code = issue.code === 'invalid_type' && atPath(value, issue.path) === undefined ? 'missing_required' : issue.code;
     const allowed = providerValidationSchema.shape.issues.element.shape.code.safeParse(code);
     return { path: safePath(issue.path), code: allowed.success ? allowed.data : 'invalid_response' };
   }) });
-  const output = parsed.data;
+  const output = agentOutputSchema.parse(parsed.data);
   if (!output.summary.trim()) return { stage: 'contract', issues: [{ path: 'summary', code: 'empty_summary' }] };
   const ids = new Set(input.evidence.map(item => item.id)), issues: Report['issues'] = [];
   if (output.evidenceIds.some(id => !ids.has(id))) issues.push({ path: 'evidenceIds', code: 'unknown_evidence' });
@@ -40,3 +41,6 @@ export function cloudflareValidation(raw: unknown, input: AIInput): Report {
   // reproduce the offending substring to explain that failure.
   return { stage: 'safety', issues: [{ path: '$', code: 'unsafe_output' }] };
 }
+
+// Compatibility export for existing Cloudflare consumers and regressions.
+export const cloudflareValidation = providerOutputValidation;

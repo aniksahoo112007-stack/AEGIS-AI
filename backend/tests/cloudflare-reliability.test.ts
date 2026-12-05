@@ -33,8 +33,11 @@ describe('Cloudflare final reliability: sanitized failure diagnostics and no hid
     expect(cloudflareValidation(valid(), { ...input, evidence: [{ id: 'e001', metric: 'scorePercent', value: 24 }] })).toEqual({ stage: 'citations', issues: [{ path: 'evidenceIds', code: 'missing_evidence' }] });
   });
   it('records a safe nested path for an out-of-range task without task content', () => {
-    const report = cloudflareValidation({ ...valid(), tasks: [{ title: 'Review feedback', rationale: 'Review recorded evidence.', evidenceIds: ['e001'], priority: 'normal', minutes: 100, completionCriteria: 'Write one question.' }] }, input);
+    const report = cloudflareValidation({ ...valid(), evidenceIds: ['e001'], tasks: [{ title: 'Review feedback', rationale: 'Review recorded evidence.', evidenceIds: ['e001'], priority: 'normal', minutes: 100, completionCriteria: 'Write one question.' }] }, { ...input, purpose: 'recovery', evidence: [{ id: 'e001', metric: 'scorePercent', value: 24 }] });
     expect(report).toMatchObject({ stage: 'contract', issues: [{ path: 'tasks.[].minutes', code: 'too_big' }] }); expect(JSON.stringify(report)).not.toContain('Review feedback');
+  });
+  it('continues rejecting recovery-only fields in the strict diagnostic contract', () => {
+    expect(cloudflareValidation({ ...valid(), tasks: [] }, input)).toEqual({ stage: 'contract', issues: [{ path: '$', code: 'unrecognized_keys' }] });
   });
   it('reports safety rejection without reproducing unsafe output content', () => {
     const report = cloudflareValidation({ ...valid(), summary: 'https://synthetic-private.example/path' }, input);
@@ -48,8 +51,8 @@ describe('Cloudflare final reliability: sanitized failure diagnostics and no hid
       expect(result).toMatchObject({ success: false, error: 'AI_OUTPUT_VALIDATION_FAILED', errorOrigin: 'validation', upstreamStatus: 200, transportAttempts: 1, validation: { stage: 'contract', issues: [{ path: 'requiresHumanApproval', code: 'invalid_value' }] } });
       expect(fetcher).toHaveBeenCalledTimes(1);
       const [, options] = z.tuple([z.string(), z.object({ body: z.string() })]).parse(fetcher.mock.calls[0]);
-      expect(JSON.parse(options.body)).toMatchObject({ max_tokens: 1000, response_format: { type: 'json_object' } });
-      expect(options.body).toContain('never markdown'); expect(options.body).toContain('boolean true'); expect(options.body).not.toContain('synthetic-student');
+      expect(JSON.parse(options.body)).toMatchObject({ max_tokens: 700, response_format: { type: 'json_object' } });
+      expect(options.body).toContain('No markdown'); expect(options.body).toContain('boolean true'); expect(options.body).not.toContain('synthetic-student');
     } finally { vi.unstubAllGlobals(); }
   });
   it('accepts a valid JSON-object completion without a second call', async () => {

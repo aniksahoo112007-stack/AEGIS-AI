@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
-import { workflowStartSchema, workflowDecisionSchema, practiceSubmitSchema, pageQuerySchema, idSchema, providerDiagnosticRequestSchema } from '@aegis/shared';
+import { practiceHistoryQuerySchema, workflowStartSchema, workflowDecisionSchema, practiceSubmitSchema, pageQuerySchema, idSchema, providerDiagnosticRequestSchema } from '@aegis/shared';
 import { principalOf, requireRole } from '../middleware/auth.js';
 import { ApiError } from '../utils/errors.js';
 import type { WorkflowRepository } from '../repositories/workflows.js';
@@ -29,6 +29,8 @@ export function agentWorkflowRoutes(repository: WorkflowRepository) {
   }));
   router.get('/ai/proposals/:id', requireRole('student', 'faculty'), handle(request => { parse(empty, request.query); return repository.proposal(principalOf(request), parse(idSchema, request.params.id)); }));
   router.patch('/ai/proposals/:id/decision', requireRole('student', 'faculty'), handle(request => repository.decide(principalOf(request), parse(idSchema, request.params.id), parse(workflowDecisionSchema, request.body), context(request))));
+  router.get('/ai/practice', requireRole('student'), handle(request => repository.practiceHistory(principalOf(request), parse(practiceHistoryQuerySchema, request.query))));
+  router.patch('/ai/practice/:id/recover', requireRole('student'), handle(request => { const body = parse(z.strictObject({ operationId: z.uuid().optional() }), request.body); return repository.recoverPractice(principalOf(request), parse(idSchema, request.params.id), context(request), body.operationId); }));
   router.get('/ai/practice/:id', requireRole('student'), handle(request => { parse(empty, request.query); return repository.practice(principalOf(request), parse(idSchema, request.params.id)); }));
   router.patch('/ai/practice/:id/submit', requireRole('student'), handle(request => repository.submitPractice(principalOf(request), parse(idSchema, request.params.id), parse(practiceSubmitSchema, request.body), context(request)), 202));
   router.get('/admin/ai/operations', requireRole('administrator'), handle(request => { parse(empty, request.query); return repository.operations(principalOf(request)); }));

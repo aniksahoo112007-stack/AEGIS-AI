@@ -10,6 +10,7 @@ const navigation: Record<Role, { path: string; title: string; icon: LucideIcon; 
   student: [
     { path: '', title: 'Command center', icon: LayoutDashboard, group: 'MY WORKSPACE' },
     { path: '/twin', title: 'Academic Digital Twin', icon: Fingerprint, group: 'MY WORKSPACE' },
+    { path: '/learning', title: 'Practice & Learning', icon: BookOpen, group: 'INTELLIGENCE & SUPPORT' },
     { path: '/copilot', title: 'AEGIS Copilot', icon: Bot, group: 'MY WORKSPACE' },
     { path: '/subjects', title: 'Subject intelligence', icon: BookOpen, group: 'ACADEMIC EVIDENCE' },
     { path: '/attendance', title: 'Attendance & recovery', icon: Activity, group: 'ACADEMIC EVIDENCE' },

@@ -19,8 +19,8 @@ export const aiInputSchema = z.strictObject({
   })).max(50),
 });
 export type AIInput = z.infer<typeof aiInputSchema>;
-export interface AIResult { mode: ProviderId; model: string; output: AgentOutput; metrics: { durationMs: number; attempts: number; attemptsRecorded?: boolean; usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } } }
-export interface ProviderBudget { maxAttempts: number; maxOutputTokens: number; deadlineAt?: number; attemptOffset?: number; onAttempt?(attempt: ProviderAttempt): Promise<void> }
+export interface AIResult { mode: ProviderId; model: string; output: AgentOutput; metrics: { durationMs: number; attempts: number; attemptsRecorded?: boolean; reservedOutputTokens?: number; usage?: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } } }
+export interface ProviderBudget { maxAttempts: number; maxOutputTokens: number; deadlineAt?: number; maxTotalOutputTokens?: number; attemptOffset?: number; onAttempt?(attempt: ProviderAttempt): Promise<void> }
 export interface AIProvider {
   describe?(): z.infer<typeof providerOperationsSchema>;
   diagnose?(command: z.infer<typeof providerDiagnosticRequestSchema>, signal?: AbortSignal): Promise<z.infer<typeof providerDiagnosticResultSchema>>;
@@ -28,6 +28,8 @@ export interface AIProvider {
 export class ProviderError extends Error {
   attempts?: number;
   attemptsRecorded?: boolean;
+  reservedOutputTokens?: number;
+  responseMetadata?: { actualModel: string | null; upstream: string | null; httpStatus: number; usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | null };
   upstreamStatus?: number;
   validation?: z.infer<typeof providerValidationSchema>;
   errorOrigin?: 'upstream' | 'transport' | 'policy' | 'internal';

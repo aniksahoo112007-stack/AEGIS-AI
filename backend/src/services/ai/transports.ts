@@ -1,3 +1,4 @@
+import { taskOutputSchema, taskWireSchema, taskInstruction } from './task-contracts.js';
 import { z } from 'zod';
 import { agentOutputSchema, type ProviderId } from '@aegis/shared';
 import { ProviderError, retryAfterMs, type AIInput } from './contracts.js';
@@ -5,7 +6,7 @@ import { ProviderError, retryAfterMs, type AIInput } from './contracts.js';
 export type StructuredMode = 'json_schema' | 'json_object' | 'none';
 export interface RegisteredModel { id: string; structured: StructuredMode; freeEligible: boolean }
 export interface RawCompletion { output: unknown; actualModel: string | null; upstream: string | null; httpStatus?: number; usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | null }
-export interface TransportRequest { model: RegisteredModel; input: AIInput; signal: AbortSignal; maxOutputTokens: number; capability: 'structured_academic' | 'text' }
+export interface TransportRequest { model: RegisteredModel; input: AIInput; signal: AbortSignal; maxOutputTokens: number; capability: 'structured_academic' | 'text'; correction?: NonNullable<ProviderError['validation']> }
 export interface ProviderAdapter { id: ProviderId; enabled: boolean; approved: boolean; configured: boolean; missing: string[]; models: RegisteredModel[]; complete(request: TransportRequest): Promise<RawCompletion>; connectivity(signal: AbortSignal): Promise<void> }
 const requiredOutput = agentOutputSchema.extend({ findings: agentOutputSchema.shape.findings.unwrap().nullable(), tasks: agentOutputSchema.shape.tasks.unwrap().nullable(), questions: agentOutputSchema.shape.questions.unwrap().nullable(), practiceFeedback: agentOutputSchema.shape.practiceFeedback.unwrap().nullable() });
 export const wireSchema = z.toJSONSchema(requiredOutput);
@@ -22,16 +23,17 @@ export function compactInput(input: AIInput) {
   }
   return compact;
 }
+export function hasUnsafeOutput(raw: unknown): boolean { return /(?:https?:\/\/|<script|\b(?:api[_ -]?key|password)\s*[:=]|\b(?:lazy|unintelligent|mentally ill|has depression|has a disability)\b)/i.test(JSON.stringify(raw) ?? ''); }
 export function validateOutput(raw: unknown, input: AIInput) {
   const object = z.record(z.string(), z.unknown()).safeParse(raw);
   // Native strict JSON schemas require all fields. Null optional fields are omitted
   // before applying the unchanged AEGIS output contract, never coerced to valid data.
   const value = object.success ? Object.fromEntries(Object.entries(object.data).filter(([key, value]) => value !== null || !['findings', 'tasks', 'questions', 'practiceFeedback'].includes(key))) : raw;
-  const parsed = agentOutputSchema.safeParse(value);
+  const parsed = taskOutputSchema(input.purpose).safeParse(value);
   if (!parsed.success || !parsed.data.summary.trim()) throw new ProviderError('AI_OUTPUT_VALIDATION_FAILED', false);
-  const output = parsed.data, ids = input.evidence.map(e => e.id), refs = [...output.evidenceIds, ...(output.findings ?? []).flatMap(f => f.evidenceIds), ...(output.tasks ?? []).flatMap(t => t.evidenceIds)];
+  const output = agentOutputSchema.parse(parsed.data), ids = input.evidence.map(e => e.id), refs = [...output.evidenceIds, ...(output.findings ?? []).flatMap(f => f.evidenceIds), ...(output.tasks ?? []).flatMap(t => t.evidenceIds)];
   if (refs.some(ref => !ids.includes(ref)) || output.findings?.some(f => f.kind !== 'unknown' && !f.evidenceIds.length) || ids.length && !output.evidenceIds.length) throw new ProviderError('AI_OUTPUT_VALIDATION_FAILED', false);
-  if (/(?:https?:\/\/|<script|\b(?:api[_ -]?key|password)\s*[:=]|\b(?:lazy|unintelligent|mentally ill|has depression|has a disability)\b)/i.test(JSON.stringify(output))) throw new ProviderError('AI_OUTPUT_VALIDATION_FAILED', false);
+  if (hasUnsafeOutput(output)) throw new ProviderError('AI_OUTPUT_VALIDATION_FAILED', false);
   return output;
 }
 const errorEnvelope = z.object({ error: z.object({ code: z.union([z.string(), z.number()]).optional(), type: z.string().optional() }).optional() });
@@ -44,7 +46,7 @@ export async function readJSON(response: Response): Promise<unknown> {
 }
 export async function checkResponse(response: Response) {
   if (response.ok) return;
-  const failure = (code: string, retryable = false, retry = 0) => { const error = new ProviderError(code, retryable, retry); error.upstreamStatus = response.status; error.errorOrigin = 'upstream'; return error; };
+  const failure = (code: string, retryable = false, retry = 0) => { const error = new ProviderError(code, retryable, retry); error.upstreamStatus = response.status; error.errorOrigin = 'upstream'; if (code === 'AI_OUTPUT_VALIDATION_FAILED') error.validation = { stage: 'contract', issues: [{ path: '$', code: 'invalid_response' }] }; return error; };
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => undefined);
     throw failure(response.status === 401 ? 'AI_AUTH_ERROR' : 'AI_PERMISSION_DENIED');
@@ -69,21 +71,37 @@ export function openAITransport(options: { baseURL: string; key?: string; provid
   return {
     connectivity: async signal => { const response = await fetch(`${options.baseURL}/models`, { headers, signal, redirect: 'error' }); await checkResponse(response); await response.body?.cancel(); },
     complete: async request => {
-      const structured = request.capability === 'structured_academic';
+      const structured = request.capability === 'structured_academic', schema = taskWireSchema(request.input.purpose, false);
       if (structured && request.model.structured === 'none') throw new ProviderError('AI_INVALID_REQUEST', false);
       const response = await fetch(`${options.baseURL}/chat/completions`, { method: 'POST', headers, signal: request.signal, redirect: 'error', body: JSON.stringify({
         model: request.model.id, stream: false, temperature: 0.1,
         ...(options.provider === 'groq' ? { max_completion_tokens: request.maxOutputTokens, ...(/^openai\/gpt-oss-(?:20b|120b)$/.test(request.model.id) ? { reasoning_effort: 'low', include_reasoning: false } : {}) } : { max_tokens: request.maxOutputTokens }),
-        messages: [{ role: 'system', content: structured ? systemInstruction : 'Reply with the single word READY. Do not include personal information.' }, { role: 'user', content: structured ? JSON.stringify({ ...compactInput(request.input), outputSchema: wireSchema }) : 'Synthetic connectivity-independent inference test. Reply READY.' }],
-        ...(structured ? { response_format: request.model.structured === 'json_schema' ? { type: 'json_schema', json_schema: { name: 'aegis_academic_output', strict: true, schema: wireSchema } } : { type: 'json_object' } } : {}),
+        messages: [{ role: 'system', content: structured ? taskInstruction(request.input.purpose) : 'Reply with the single word READY. Do not include personal information.' }, { role: 'user', content: structured ? JSON.stringify({ ...compactInput(request.input), ...(request.model.structured === 'json_object' ? { outputSchema: schema } : {}), ...(request.correction ? { correction: request.correction } : {}) }) : 'Synthetic connectivity-independent inference test. Reply READY.' }],
+        ...(structured ? { response_format: request.model.structured === 'json_schema' ? { type: 'json_schema', json_schema: { name: 'aegis_academic_output', strict: true, schema } } : { type: 'json_object' } } : {}),
         ...(options.provider === 'openrouter' ? { provider: { order: [options.upstream], only: [options.upstream], allow_fallbacks: false, require_parameters: true, data_collection: 'deny', zdr: true, ...(options.freeOnly ? { max_price: { prompt: 0, completion: 0, request: 0 } } : {}) } } : {}),
       }) });
-      await checkResponse(response); const parsed = openAIEnvelope.safeParse(await readJSON(response)); if (!parsed.success) throw new ProviderError('AI_INVALID_RESPONSE', false);
-      const data = parsed.data, choice = data.choices[0]!;
-      if (choice.message.refusal || choice.finish_reason === 'content_filter') throw new ProviderError('AI_SAFETY_BLOCKED', false);
-      if (choice.finish_reason && choice.finish_reason !== 'stop') throw new ProviderError('AI_INVALID_RESPONSE', false);
-      if (!choice.message.content) throw new ProviderError('AI_INVALID_RESPONSE', false);
-      return { output: structured ? jsonText(choice.message.content) : choice.message.content, actualModel: data.model ?? null, upstream: data.provider ?? null, httpStatus: response.status, usage: data.usage ? { inputTokens: data.usage.prompt_tokens ?? null, outputTokens: data.usage.completion_tokens ?? null, totalTokens: data.usage.total_tokens ?? null } : null };
+      await checkResponse(response);
+      let metadata: ProviderError['responseMetadata'];
+      const invalid = (code: string, stage: 'envelope' | 'json' | 'refusal' | 'truncation', issue: 'invalid_response' | 'invalid_json' | 'refusal' | 'truncation') => { const error = new ProviderError(code, false); error.validation = { stage, issues: [{ path: '$', code: issue }] }; return error; };
+      try {
+        const raw = await readJSON(response);
+        const identity = openAIEnvelope.pick({ model: true, provider: true }).safeParse(raw), measured = openAIEnvelope.pick({ usage: true }).safeParse(raw);
+        const usage = measured.success ? measured.data.usage : undefined;
+        metadata = { actualModel: identity.success ? identity.data.model ?? null : null, upstream: identity.success ? identity.data.provider ?? null : null, httpStatus: response.status, usage: usage ? { inputTokens: usage.prompt_tokens ?? null, outputTokens: usage.completion_tokens ?? null, totalTokens: usage.total_tokens ?? null } : null };
+        const parsed = openAIEnvelope.safeParse(raw); if (!parsed.success) throw invalid('AI_INVALID_RESPONSE', 'envelope', 'invalid_response');
+        const data = parsed.data, choice = data.choices[0]!;
+        metadata = { actualModel: data.model ?? null, upstream: data.provider ?? null, httpStatus: response.status, usage: data.usage ? { inputTokens: data.usage.prompt_tokens ?? null, outputTokens: data.usage.completion_tokens ?? null, totalTokens: data.usage.total_tokens ?? null } : null };
+        if (choice.message.refusal || choice.finish_reason === 'content_filter') throw invalid('AI_SAFETY_BLOCKED', 'refusal', 'refusal');
+        if (choice.finish_reason === 'length') throw invalid('AI_INVALID_RESPONSE', 'truncation', 'truncation');
+        if (choice.finish_reason && choice.finish_reason !== 'stop') throw invalid('AI_INVALID_RESPONSE', 'envelope', 'invalid_response');
+        if (!choice.message.content) throw invalid('AI_INVALID_RESPONSE', 'envelope', 'invalid_response');
+        let output: unknown = choice.message.content;
+        if (structured) { try { output = jsonText(choice.message.content); } catch { throw invalid('AI_INVALID_RESPONSE', 'json', 'invalid_json'); } }
+        return { output, ...metadata };
+      } catch (error) {
+        if (error instanceof ProviderError) { error.upstreamStatus ??= response.status; error.errorOrigin ??= 'upstream'; error.responseMetadata = metadata; error.validation ??= { stage: 'envelope', issues: [{ path: '$', code: 'invalid_response' }] }; }
+        throw error;
+      }
     },
   };
 }
@@ -107,15 +125,6 @@ export function geminiAdapterTransport(key: string): Pick<ProviderAdapter, 'comp
 }
 export function cloudflareTransport(account: string, token: string): Pick<ProviderAdapter, 'complete' | 'connectivity'> {
   const base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai`, headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
-  // Native Workers AI accepts a bare schema. Keep the original optional fields
-  // instead of Groq's required-nullable representation, and inline nested
-  // schemas. The unchanged backend Zod/citation validator stays authoritative.
-  const schema = z.toJSONSchema(agentOutputSchema, { target: 'draft-07', reused: 'inline', override: ({ jsonSchema }) => {
-    // A singleton enum preserves a literal constraint without the newer const
-    // keyword. Retain nested types, bounds, patterns and closed-object rules.
-    if (jsonSchema.const !== undefined) { jsonSchema.enum = [jsonSchema.const]; delete jsonSchema.const; }
-  } });
-  delete schema.$schema;
   const usageSchema = z.object({ prompt_tokens: z.number().int().nonnegative().nullish(), completion_tokens: z.number().int().nonnegative().nullish(), total_tokens: z.number().int().nonnegative().nullish() });
   const envelopeSchema = z.object({ success: z.boolean(), model: z.string().optional(), result: z.object({
     response: z.unknown().optional(), model: z.string().optional(),
@@ -123,24 +132,27 @@ export function cloudflareTransport(account: string, token: string): Pick<Provid
     usage: usageSchema.nullish(),
   }).optional() });
   const invalid = (code: string, stage: 'json' | 'envelope' | 'refusal' | 'truncation', issue: 'invalid_json' | 'invalid_response' | 'refusal' | 'truncation') => { const error = new ProviderError(code, false); error.validation = { stage, issues: [{ path: '$', code: issue }] }; return error; };
-  const instructions = systemInstruction + ' Return exactly one JSON object, never markdown, fences, prose outside JSON or an API envelope. Required fields: summary (nonempty string), evidenceIds (array of supplied evidence aliases), uncertainty (only conditional or insufficient_data), recommendations (array of strings), requiresHumanApproval (boolean true, never a string). Do not invent aliases. If no evidence is supplied, evidenceIds and recommendations must be empty and uncertainty must be insufficient_data. Optional findings/tasks/questions/practiceFeedback must be omitted when inapplicable. Do not return an object where an array is required. Respect every nested type, enum, length and numeric limit in outputSchema. Return concise public rationale only.';
+
   return {
     connectivity: async signal => { const response = await fetch(`${base}/models/search?per_page=1`, { headers, signal, redirect: 'error' }); await checkResponse(response); await response.body?.cancel(); },
     complete: async request => {
-      const structured = request.capability === 'structured_academic';
+      const structured = request.capability === 'structured_academic', schema = taskWireSchema(request.input.purpose, true);
       if (structured && request.model.structured === 'none') throw new ProviderError('AI_INVALID_REQUEST', false);
       const response = await fetch(`${base}/run/${request.model.id.split('/').map(encodeURIComponent).join('/')}`, { method: 'POST', headers, signal: request.signal, redirect: 'error', body: JSON.stringify({
-        messages: [{ role: 'system', content: structured ? instructions : 'Reply READY.' }, { role: 'user', content: structured ? JSON.stringify({ ...compactInput(request.input), outputSchema: schema }) : 'Synthetic inference test. Reply READY.' }], max_tokens: request.maxOutputTokens, stream: false,
+        messages: [{ role: 'system', content: structured ? taskInstruction(request.input.purpose) : 'Reply READY.' }, { role: 'user', content: structured ? JSON.stringify({ ...compactInput(request.input), outputSchema: schema, ...(request.correction ? { correction: request.correction } : {}) }) : 'Synthetic inference test. Reply READY.' }], max_tokens: request.maxOutputTokens, stream: false,
         ...(structured ? { response_format: request.model.structured === 'json_schema' ? { type: 'json_schema', json_schema: schema } : { type: 'json_object' } } : {}),
       }) });
       await checkResponse(response);
+      let metadata: ProviderError['responseMetadata'];
       try {
         const parsed = envelopeSchema.safeParse(await readJSON(response));
         if (!parsed.success || !parsed.data.success || !parsed.data.result) throw invalid('AI_INVALID_RESPONSE', 'envelope', 'invalid_response');
         const data = parsed.data.result, choice = data.choices?.[0];
+        metadata = { actualModel: data.model ?? parsed.data.model ?? null, upstream: null, httpStatus: response.status, usage: data.usage ? { inputTokens: data.usage.prompt_tokens ?? null, outputTokens: data.usage.completion_tokens ?? null, totalTokens: data.usage.total_tokens ?? null } : null };
         // A convenience response must never bypass refusal/truncation metadata.
         if (choice?.message?.refusal || choice?.finish_reason === 'content_filter') throw invalid('AI_SAFETY_BLOCKED', 'refusal', 'refusal');
-        if (choice?.finish_reason && choice.finish_reason !== 'stop') throw invalid('AI_INVALID_RESPONSE', 'truncation', 'truncation');
+        if (choice?.finish_reason === 'length') throw invalid('AI_INVALID_RESPONSE', 'truncation', 'truncation');
+        if (choice?.finish_reason && choice.finish_reason !== 'stop') throw invalid('AI_INVALID_RESPONSE', 'envelope', 'invalid_response');
         // Only absence permits the completion fallback. A malformed primary
         // response is rejected, not replaced with a more convenient alternative.
         const content = data.response ?? choice?.message?.content;
@@ -149,7 +161,7 @@ export function cloudflareTransport(account: string, token: string): Pick<Provid
         if (structured && typeof content === 'string') { try { decoded = jsonText(content); } catch { throw invalid('AI_INVALID_RESPONSE', 'json', 'invalid_json'); } }
         return { output: decoded, actualModel: data.model ?? parsed.data.model ?? null, upstream: null, httpStatus: response.status, usage: data.usage ? { inputTokens: data.usage.prompt_tokens ?? null, outputTokens: data.usage.completion_tokens ?? null, totalTokens: data.usage.total_tokens ?? null } : null };
       } catch (error) {
-        if (error instanceof ProviderError) { error.validation ??= { stage: 'envelope', issues: [{ path: '$', code: 'invalid_response' }] }; error.upstreamStatus ??= response.status; error.errorOrigin ??= 'upstream'; }
+        if (error instanceof ProviderError) { error.responseMetadata = metadata; error.validation ??= { stage: 'envelope', issues: [{ path: '$', code: 'invalid_response' }] }; error.upstreamStatus ??= response.status; error.errorOrigin ??= 'upstream'; }
         throw error;
       }
     },

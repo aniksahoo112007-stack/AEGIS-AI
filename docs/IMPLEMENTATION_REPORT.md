@@ -1,3 +1,63 @@
+# Phase 04.3 targeted regression follow-up - 5 December 2026
+
+Operator-reported pre-patch focused results: 187 total,183 passed,4 failed. This follow-up corrects only test fixtures/expectations: recovery task diagnostic purpose; diagnostic max_tokens700; missing/null practice questions rejected at gateway before provider/tool success, with fully mocked provider isolation and exact correction/reservation/validation/no-persistence assertions. Added strict unknown-field and genuine two-provider reservation-exhaustion provenance regressions. Production source/budgets/transports/environment are unchanged.
+
+Corrected/new tests are UNEXECUTED; existing telemetry/executor restriction remains. No new pass count or full acceptance is claimed. Exact six-suite operator retest and failure trace: [PHASE043_REGRESSION_RESOLUTION.md](PHASE043_REGRESSION_RESOLUTION.md). Latest incremental recovery: artifacts/phase043-regression-resolution/01-targeted-regression-source.zip with manifests. Previous Phase04.3 full snapshot remains the base. No Firebase changes, dependencies, push/deploy or Phase05.
+
+---
+
+# Phase 04.3 reliability architecture — 5 December 2026
+
+**Source implementation saved; executable and live production acceptance PENDING.** The user explicitly authorized shared execution/contracts/prompts/budgeted recovery and durable evaluation retry, superseding older preservation-only restrictions for these targeted changes.
+
+Confirmed gaps addressed: optional task fields before mandatory tools; universal/repeated schemas; lost Groq decode metadata; task contract failures counted as provider outages; missing shared output reservations; reattach-only terminal evaluation recovery. Active Groq/Cloudflare now use purpose contracts requiring practice questions/evaluation feedback/proposal tasks, smaller task-specific guidance, safe layered diagnostics, one explicitly recorded eligible correction and conservative shared output-token reservations. Cloudflare practice/evaluation alone can use a bounded 25 s attempt under the unchanged 45 s workflow/3-attempt/3600-output ceiling. No environment/key/model/cost-policy edits.
+
+Evaluation recovery now supports two explicit eligible new runs for the same immutable answers, with transactional admission/coalescing, operation aliases, a linked execution ledger and stale-finalizer fences. Unsafe/auth/privacy/cost/scope failures remain nonrecoverable. User stages derive from real events; diagnostics remain expandable. Deterministic/saved features remain independent of external AI.
+
+See [PHASE043_RELIABILITY.md](PHASE043_RELIABILITY.md) for before/after architecture, contracts/budgets, failure policies, idempotency guarantees, file inventory, source regression coverage, exact operator commands and measurable acceptance checklist. All new checks/tests/build/browser/live acceptance are UNEXECUTED under the retained telemetry restriction; no blocked command or indirect workaround was attempted. Historical/user-reported successes are not new executor passes. Full integration/phase acceptance remains pending.
+
+Milestones A-F saved under artifacts/phase043; latest milestoneF-reliability-source.zip and manifests are the final recovery point. Process-local circuits/workers, bounded Hub history/index/performance and unverified provider/task behavior remain limitations. No Firebase reset/reseed/delete, dependency install, new provider, paid service, push/deploy or Phase 05.
+
+## Historical reports retained below
+
+---
+
+# Practice & Learning Hub — 5 December 2026
+
+Source implementation saved; all new executable checks and acceptance PENDING. Confirmed retrieval gap: attempts/responses persist before evaluation while the old public endpoint/flag exposed only completed evaluation, leaving pending/failed submissions inaccessible or apparently editable. Added student Hub navigation, scoped bounded real history/counts/filters/pagination, saved assessment URL retrieval, explicit status/read-only submissions and authorized completed results. Shared SavedPractice serves Hub/Copilot; generation remains Copilot-only. Recovery reattaches the original idempotent execution, never creates a second submission or restarts terminal evaluation.
+
+See [PRACTICE_LEARNING_HUB.md](PRACTICE_LEARNING_HUB.md) for files, regression coverage, exact local commands and limitations. Answer-key separation, ownership, official records and complete provider infrastructure/environment are preserved. No Firebase/dependency/build/test/deploy operation occurred. New index is a definition only. All regression source is UNEXECUTED under prior telemetry restriction; no bypass. History is capped at newest 1000 authorized drafts with explicit scope labels; large-catalog performance/index availability/browser rendering unverified. Full earlier-phase integration and current acceptance remain pending; no Phase 05.
+
+Latest incremental recovery: artifacts/practice-hub/milestone02-learning-hub-source.zip and manifests.
+
+## Historical reports retained below
+
+---
+
+# Targeted Examiner / Practice Assessment fix — 5 December 2026
+
+Source saved; new executable verification and acceptance PENDING.
+
+Confirmed contract gap: generic AI output makes questions optional, but the strict createPracticeAssessmentDraft tool requires 1-3 questions using the same item schema. Mapping passes only output.questions, so missing/normalized-null questions can pass general provider validation then fail AI_TOOL_INPUT. The original omission/null variant is not recoverable from historical metadata. Added a shared unchanged-strength draft contract and required Examiner check before model_completed/tool dispatch, with AI_EXAMINER_OUTPUT and safe questions/missing_required diagnostics. Invalid outputs are rejected, never repaired or fabricated.
+
+Safe tool-input/Examiner reports are stored as canonical paths/codes on validation events and owned run errors and displayed in Mission Control. New in-memory mocked regression source covers Groq, Cloudflare, fallback, private draft persistence, submission, invalid inputs, official-record preservation and unaffected Evidence Review. All checks remain UNEXECUTED under the prior telemetry restriction; no bypass was attempted. Provider inference success is not end-to-end workflow completion. Separate live Groq validation cause remains unresolved.
+
+See [EXAMINER_PRACTICE_FIX.md](EXAMINER_PRACTICE_FIX.md) for complete findings, file inventory, constraints and exact local commands. AI transports/gateway/contracts/config, entire environment, 15 s / 45 s / 3-attempt budget, circuits, lockfile and Vite are preserved. No Firebase, dependency, seeding, push/deploy or Phase 05. Latest incremental recovery: artifacts/examiner-tool-fix/milestone02-examiner-source.zip plus manifests. Full earlier-phase acceptance remains pending.
+
+## Earlier reports retained below (historical)
+
+---
+
+# Targeted Groq validation investigation — 5 December 2026
+
+Source patch saved; verification and acceptance PENDING. Both providers and successful workflow failover are user-reported operational results. Confirmed: Groq lacked sanitized classification; successful fallback events retained previous failure in reason, which the UI displayed as their own error. Added Groq safe contract/citation/safety issue metadata, explicit success error/reason clearing, separate fallbackReason context and truthful legacy/UI display. Exact historical Groq invalid field remains unknown; no unsupported prompt change was made.
+
+See [GROQ_VALIDATION_INVESTIGATION.md](GROQ_VALIDATION_INVESTIGATION.md) for findings versus hypotheses, exact files, local commands and limitations. The complete transport module (including Cloudflare and Groq), environment (Groq/Cloudflare; 15 s/45 s/3 attempts), lockfile, Vite and backend regression files are unchanged. New backend/UI regressions are UNEXECUTED. Telemetry-blocked checks and indirect bypass remain forbidden. No Firebase, dependency, live API, routing/budget/circuit change or Phase 05. Latest incremental recovery: artifacts/groq-validation/milestone02-source.zip plus manifests.
+
+## Historical reports retained below
+
+---
+
 # Phase 04.2 final Cloudflare reliability update
 
 5 December 2026. Targeted source patch saved; verification/acceptance PENDING.

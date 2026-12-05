@@ -1,10 +1,11 @@
+import { taskWireSchema } from '../src/services/ai/task-contracts.js';
 import { describe, expect, it, vi } from 'vitest';
 import { parseEnv } from '../src/config/env.js';
 import { localEnv } from './fixtures.js';
 import { UniversalGateway, createGateway } from '../src/services/ai/gateway.js';
 import { ProviderError, type AIInput } from '../src/services/ai/contracts.js';
 import { createAIProvider } from '../src/services/ai/provider.js';
-import { openAITransport, geminiAdapterTransport, cloudflareTransport, wireSchema, validateOutput } from '../src/services/ai/transports.js';
+import { openAITransport, geminiAdapterTransport, cloudflareTransport, validateOutput } from '../src/services/ai/transports.js';
 import { z } from 'zod';
 import type { ProviderAdapter, RawCompletion } from '../src/services/ai/transports.js';
 import type { ProviderId, ProviderAttempt } from '@aegis/shared';
@@ -184,7 +185,7 @@ describe('Phase 04.1 initial mocked cross-provider gateway', () => {
     const gateway = new UniversalGateway(environment({ AI_MAX_RETRIES: '0' }), [a], Date.now, [secret]);
     await expect(gateway.generate(input)).rejects.toMatchObject({ code: 'AI_ALL_PROVIDERS_UNAVAILABLE' }); expect(JSON.stringify(gateway.describe())).not.toContain(secret);
     const b = adapter('groq', async () => ({ ...completion(), output: { ...output(), summary: secret } }));
-    await expect(new UniversalGateway(environment(), [b], Date.now, [secret]).generate(input)).rejects.toMatchObject({ code: 'AI_ALL_PROVIDERS_UNAVAILABLE' });
+    await expect(new UniversalGateway(environment(), [b], Date.now, [secret]).generate(input)).rejects.toMatchObject({ code: 'AI_SAFETY_BLOCKED' });
   });
 });
 
@@ -238,7 +239,7 @@ describe('Provider HTTP adapters with mocked fetch only', () => {
       expect(call[0]).toBe('https://api.groq.com/openai/v1/chat/completions');
       const body = z.object({ model: z.literal('openai/gpt-oss-20b'), max_completion_tokens: z.literal(600), reasoning_effort: z.literal('low'), include_reasoning: z.literal(false), stream: z.literal(false), response_format: z.object({ type: z.literal('json_schema'), json_schema: z.object({ strict: z.literal(true), schema: z.unknown() }) }) }).parse(JSON.parse(call[1].body));
       expect(call[1].body).not.toMatch(/"max_tokens"|"reasoning_format"|synthetic-institution|synthetic-student/);
-      expect(body.response_format.json_schema.schema).toEqual(wireSchema);
+      expect(body.response_format.json_schema.schema).toEqual(taskWireSchema('diagnostic', false));
       const inspect = (value: unknown): void => {
         if (Array.isArray(value)) { value.forEach(inspect); return; }
         const object = z.record(z.string(), z.unknown()).safeParse(value); if (!object.success) return;

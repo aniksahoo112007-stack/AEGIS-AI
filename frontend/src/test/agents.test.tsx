@@ -118,6 +118,22 @@ describe('Phase 04 evidence-based Copilot', () => {
     expect(screen.getByText(/GROQ.*configured-groq/)).toBeInTheDocument(); expect(screen.queryByText(/DETERMINISTIC.*no model/)).not.toBeInTheDocument();
     await user.click(screen.getByText('Provider routing and recorded attempts')); expect(screen.getByText(/GROQ.*succeeded/)).toBeInTheDocument(); expect(screen.getByText(/AI_TIMEOUT/)).toBeInTheDocument();
   });
+  it('labels legacy successful fallback reasons as previous-attempt context rather than current failure', async () => {
+    const user = userEvent.setup(), saved = detail(); saved.run.providerMode = 'cloudflare';
+    saved.run.providerAttempts = [{ id: crypto.randomUUID(), sequence: 2, provider: 'cloudflare', configuredModel: 'configured-cloudflare', actualModel: null, upstream: null, state: 'succeeded', startedAt: at, completedAt: at, latencyMs: 20, error: null, reason: 'AI_OUTPUT_VALIDATION_FAILED', remainingAttempts: 1, remainingMs: 4000, usage: null, agent: 'diagnostic' }];
+    render(<AgentMissionControl detail={saved} paused={false} cancel={() => undefined} cancelling={false}/>);
+    await user.click(screen.getByText('Provider routing and recorded attempts'));
+    expect(screen.getByText(/No failure recorded for this successful attempt/)).toBeInTheDocument();
+    expect(screen.getByText('Previous attempt failure (fallback context): AI_OUTPUT_VALIDATION_FAILED')).toBeInTheDocument();
+    expect(screen.queryByText(/Validation stage:/)).not.toBeInTheDocument();
+  });
+  it('shows sanitized Groq issues only on failed attempt rows', async () => {
+    const user = userEvent.setup(), saved = detail();
+    saved.run.providerAttempts = [{ id: crypto.randomUUID(), sequence: 1, provider: 'groq', configuredModel: 'configured-groq', actualModel: null, upstream: null, state: 'failed', startedAt: at, completedAt: at, latencyMs: 20, error: 'AI_OUTPUT_VALIDATION_FAILED', reason: null, remainingAttempts: 2, remainingMs: 4000, usage: null, agent: 'diagnostic', validation: { stage: 'citations', issues: [{ path: 'evidenceIds', code: 'unknown_evidence' }] } }];
+    render(<AgentMissionControl detail={saved} paused={false} cancel={() => undefined} cancelling={false}/>);
+    await user.click(screen.getByText('Provider routing and recorded attempts'));
+    expect(screen.getByText('Validation stage: citations')).toBeInTheDocument(); expect(screen.getByText('evidenceIds: unknown_evidence')).toBeInTheDocument();
+  });
   it('renders measured administrator aggregates without student conversations', async () => {
     mocks.api.mockResolvedValue({ measuredAt: at, provider: 'mock', configuredModel: null, enabled: true, sampleLimit: 100, limited: false, counts: { queued: 0, running: 0, awaiting_approval: 1, completed: 2, failed: 0, cancelled: 0, expired: 0 }, quotaFailures: 0, meanRecordedDurationMs: null, reportedTokens: null, usageComplete: false, proposalCounts: { awaiting_review: 1 }, limitations: ['Latest bounded sample only.'] });
     const client = createQueryClient(); render(<MemoryRouter><QueryClientProvider client={client}><AgentOperations/></QueryClientProvider></MemoryRouter>);

@@ -1,0 +1,27 @@
+import { useState, type FormEvent } from 'react';
+import { useSearchParams, Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { practiceHistorySchema } from '@aegis/shared';
+import { BookOpenCheck, ArrowUpRight } from 'lucide-react';
+import { api } from '../services/api';
+import { useAuth } from '../providers/AuthProvider';
+import { AcademicFrame, PageControls, isAccessDenied } from '../components/AcademicUI';
+import SavedPractice from '../components/SavedPractice';
+
+export default function PracticeLearningHub() {
+  const { user } = useAuth(), [params, setParams] = useSearchParams();
+  const [draft, setDraft] = useState({ topic: '', subjectId: '', difficulty: '' }), [filters, setFilters] = useState(draft), [cursors, setCursors] = useState<string[]>([]);
+  const after = cursors.at(-1) ?? '', queryString = new URLSearchParams({ limit: '12', ...(after ? { after } : {}), ...Object.fromEntries(Object.entries(filters).filter(([, value]) => !!value)) });
+  const query = useQuery({ queryKey: ['practice-history', user?.uid, filters, after], queryFn: ({ signal }) => api(`/ai/practice?${queryString}`, practiceHistorySchema, { signal }), enabled: !!user, retry: false, refetchOnMount: 'always' });
+  const data = isAccessDenied(query.error) ? undefined : query.data, selected = params.get('practice');
+  function apply(event: FormEvent) { event.preventDefault(); setFilters(draft); setCursors([]); }
+  return <AcademicFrame title="Practice & Learning Hub" description="Your saved practice, submissions and advisory feedback. Learning stays separate from official academic records." pending={query.isPending} error={query.error} hasData={!!data} refreshing={query.isFetching} refresh={() => { void query.refetch(); }}>
+    <section className="copilot-intro"><div><span className="eyebrow"><BookOpenCheck size={16}/> YOUR LEARNING ARCHIVE</span><h2>Return to what you started.</h2><p>Reopen saved questions, review your submitted responses and inspect evaluated feedback.</p></div><Link className="button" to="/app/student/copilot?workflow=practice">Generate New Practice <ArrowUpRight size={16}/></Link></section>
+    {data && <><section className="practice-hub-metrics" aria-label="Saved practice metrics">{([['Generated', data.counts.generated], ['Evaluated', data.counts.evaluated], ['Unattempted', data.counts.unattempted], ['Pending evaluation', data.counts.pending], ['Failed evaluation', data.counts.failed]] as const).map(([label, value]) => <article className="panel" key={label}><span>{label}</span><strong>{value}</strong></article>)}</section><p className="muted">{data.scope} Counts precede filters. {data.limited && 'Older records are outside this bounded view.'}</p>
+    <form className="panel academic-form-grid" onSubmit={apply}><label>Topic<input maxLength={120} value={draft.topic} onChange={event => setDraft(value => ({ ...value, topic: event.target.value }))}/></label><label>Subject<select value={draft.subjectId} onChange={event => setDraft(value => ({ ...value, subjectId: event.target.value }))}><option value="">All authorized subjects</option>{data.subjects.map(subject => <option key={subject.id} value={subject.id}>{subject.name}</option>)}</select></label><label>Difficulty<select value={draft.difficulty} onChange={event => setDraft(value => ({ ...value, difficulty: event.target.value }))}><option value="">All difficulties</option><option value="introductory">Introductory</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select></label><button className="button secondary" disabled={query.isFetching}>Apply filters</button></form>
+    {selected && <section><div className="academic-toolbar"><button className="text-link" onClick={() => setParams({})}>Close saved assessment</button></div><SavedPractice key={selected} id={selected}/></section>}
+    <section className="practice-hub-grid" aria-label="Chronological practice history">{data.items.map(item => <article className="panel practice-history-card" key={item.id}><header><span className={`execution-status status-${item.status === 'evaluated' ? 'completed' : item.status}`}>{item.status.replaceAll('_', ' ')}</span><small>{item.providerMode.toUpperCase()}</small></header><h3>{item.topic}</h3><p>{data.subjects.find(subject => subject.id === item.subjectId)?.name ?? 'General practice'} · {item.difficulty}</p><time dateTime={item.createdAt}>{item.createdAt ? new Date(item.createdAt).toLocaleString() : 'Generation date unavailable'}</time><div className="academic-toolbar"><button className="button secondary" onClick={() => setParams({ practice: item.id })}>{item.status === 'unattempted' ? 'Continue Practice' : 'View Submission'}</button>{item.status === 'evaluated' && <button className="text-link" onClick={() => setParams({ practice: item.id })}>View Result</button>}</div></article>)}</section>
+    {!data.items.length && <article className="panel"><h3>No saved practice matches this view</h3><p>Adjust the filters or generate practice through Copilot. Temporary retrieval failures are shown separately from empty history.</p></article>}
+    <PageControls canBack={cursors.length > 0} pending={query.isFetching} next={data.nextCursor} back={() => setCursors(values => values.slice(0, -1))} forward={() => { if (data.nextCursor) setCursors(values => [...values, data.nextCursor!]); }}/></>}
+  </AcademicFrame>;
+}

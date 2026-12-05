@@ -13,6 +13,8 @@ export const providerAttemptSchema = z.object({
   error: providerFailureSchema.nullable(), reason: z.string().max(100).nullable(), remainingAttempts: z.number().int().nonnegative(), remainingMs: z.number().int().nonnegative(),
   upstreamStatus: z.number().int().min(100).max(599).nullable().optional(), errorOrigin: providerErrorOriginSchema.optional(), retryAfterMs: z.number().nonnegative().optional(),
   validation: providerValidationSchema.optional(),
+  correction: z.boolean().optional(), outputTokenLimit: z.number().int().nonnegative().optional(),
+  fallbackReason: providerFailureSchema.nullable().optional(),
   usage: z.object({ inputTokens: z.number().int().nonnegative().nullable(), outputTokens: z.number().int().nonnegative().nullable(), totalTokens: z.number().int().nonnegative().nullable() }).nullable(),
 });
 export type ProviderAttempt = z.infer<typeof providerAttemptSchema>;
@@ -24,4 +26,4 @@ export const providerStatusSchema = z.object({
   circuit: z.enum(['closed', 'open', 'half_open']), failures: z.number().int().nonnegative(), fallbackCount: z.number().int().nonnegative(), lastSuccessAt: z.iso.datetime().nullable(), lastFailure: providerFailureSchema.nullable(), lastLatencyMs: z.number().nonnegative().nullable(), cooldownUntil: z.iso.datetime().nullable(), structuredVerified: z.boolean(), connectivityAt: z.iso.datetime().nullable(), limitations: z.array(z.string()),
   probeEligible: z.boolean().optional(), diagnosticRetryAt: z.iso.datetime().nullable().optional(),
 });
-export const providerOperationsSchema = z.object({ measuredAt: z.iso.datetime(), selection: providerSelectionSchema, priority: z.array(providerIdSchema).max(8), freeOnly: z.boolean(), dataPolicy: z.enum(['synthetic_only', 'institutional_approved']), healthScope: z.literal('process_local'), providers: z.array(providerStatusSchema).max(8), limits: z.object({ maxAttempts: z.number(), attemptTimeoutMs: z.number(), workflowTimeoutMs: z.number(), circuitThreshold: z.number(), circuitCooldownMs: z.number() }), limitations: z.array(z.string()) });
+export const providerOperationsSchema = z.object({ measuredAt: z.iso.datetime(), selection: providerSelectionSchema, priority: z.array(providerIdSchema).max(8), freeOnly: z.boolean(), dataPolicy: z.enum(['synthetic_only', 'institutional_approved']), healthScope: z.literal('process_local'), taskBudgets: z.array(z.object({ purpose: z.string(), groqTimeoutMs: z.number(), cloudflareTimeoutMs: z.number(), outputTokens: z.number() })).optional(), providers: z.array(providerStatusSchema).max(8), limits: z.object({ maxAttempts: z.number(), attemptTimeoutMs: z.number(), workflowTimeoutMs: z.number(), circuitThreshold: z.number(), circuitCooldownMs: z.number() }), limitations: z.array(z.string()) });

@@ -1,5 +1,6 @@
+import { toolInputFailure } from './tool-validation.js';
 import { z } from 'zod';
-import { recoverAttendance, recoveryTaskSchema, privatePracticeQuestionSchema, intelligenceSnapshotSchema, signalSchema, subjectIntelligenceSchema, academicAttendanceSchema, workflowEvidenceGroupSchema, type WorkflowStart } from '@aegis/shared';
+import { recoverAttendance, recoveryTaskSchema, practiceAssessmentDraftSchema, intelligenceSnapshotSchema, signalSchema, subjectIntelligenceSchema, academicAttendanceSchema, workflowEvidenceGroupSchema, type WorkflowStart } from '@aegis/shared';
 import type { Principal } from '../middleware/auth.js';
 import type { z as Zod } from 'zod';
 import { ApiError } from '../utils/errors.js';
@@ -40,7 +41,7 @@ const definitions = [
   }),
   tool('createRecoveryPlanProposal', 'Validate a voluntary draft; persistence occurs only in the fenced run commit.', proposal, proposal, 'propose', input => input, ['student']),
   tool('createInterventionProposal', 'Validate an advisory proposal for scoped faculty review; no external action.', proposal, proposal, 'propose', input => input, ['faculty']),
-  tool('createPracticeAssessmentDraft', 'Validate private answer/rubric data before creating a non-official assessment.', z.strictObject({ questions: z.array(privatePracticeQuestionSchema).min(1).max(3) }), z.strictObject({ questions: z.array(privatePracticeQuestionSchema).min(1).max(3) }), 'propose', input => input, ['student']),
+  tool('createPracticeAssessmentDraft', 'Validate private answer/rubric data before creating a non-official assessment.', practiceAssessmentDraftSchema, practiceAssessmentDraftSchema, 'propose', input => input, ['student']),
   tool('getPracticeEvaluationEvidence', 'Read an owned submitted response and server-held rubric for evaluation only.', empty, privatePracticeEvidence, 'read', async (_input, context) => {
     if (context.request.workflow !== 'practice_evaluation' || !context.practiceEvidence) throw new ApiError(403, 'AGENT_TOOL_FORBIDDEN', 'A private rubric is available only for its owned practice evaluation.');
     return context.practiceEvidence();
@@ -53,7 +54,7 @@ export async function executeAgentTool(name: string, input: unknown, context: Ag
   if (!definition.permissions.includes(context.actor.role)) throw new ApiError(403, 'AGENT_TOOL_FORBIDDEN', 'This tool is unavailable for your role.');
   context.signal.throwIfAborted(); await context.reauthorize();
   const parsed = definition.input.safeParse(input);
-  if (!parsed.success) throw new ApiError(400, 'AGENT_TOOL_INPUT', 'The tool input is invalid.');
+  if (!parsed.success) throw toolInputFailure('AGENT_TOOL_INPUT', name, input, parsed.error);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([definition.execute(parsed.data, context), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new ApiError(504, 'AGENT_TOOL_TIMEOUT', 'The evidence tool timed out.')), definition.timeoutMs); })]);

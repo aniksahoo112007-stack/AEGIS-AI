@@ -1,5 +1,43 @@
 # AEGIS AI development instructions
 
+## Latest Phase 04.3 targeted regression follow-up - 5 December 2026
+
+Operator-reported baseline is 187 tests/183 passed/4 failed across six focused backend suites. Corrected test-only purpose/token expectations and missing/null practice gateway-rejection fixtures; production gateway/contracts/transports/budgets/environment remain unchanged. Preserve strict unknown-field rejection and mandatory questions. Both primary and fallback test transports must be mocked; rejected-primary/correction fixtures make the secondary ineligible. Require exact safe provider-attempt contract diagnostics, bounded correction/call/reservation counts and no tool/draft/secret/official writes. Genuine shared-reservation exhaustion remains AI_BUDGET_EXHAUSTED with preceding failures visible. No post-patch executable pass is claimed. Prior telemetry restriction still forbids executor verification/indirect substitutes. Read docs/PHASE043_REGRESSION_RESOLUTION.md for exact operator retest; latest delta checkpoint artifacts/phase043-regression-resolution/01-targeted-regression-source.zip layers over the earlier full snapshot. Do not reset Firebase, change keys/providers/dependencies/budgets, push/deploy or start Phase05.
+
+
+
+
+
+
+## Current Phase 04.3 authorization and recovery — 5 December 2026
+
+The user explicitly authorizes targeted shared execution architecture, purpose contracts, provider prompts, task-aware budgets, bounded gateway correction, circuit refinement, durable evaluation retries and execution UX. This supersedes earlier instructions forbidding those particular source changes; all security/data/credentials/free-only preservation and telemetry verification restrictions remain binding. Keep only Groq/Cloudflare active and existing keys/models/environment unchanged. Do not start Phase 05, provision paid services, install dependencies, reset/reseed/delete Firebase data, push or deploy.
+
+Active task acceptance now requires questions for practice, feedback for evaluation and valid tasks/objective for recovery/intervention before provider success. Canonical strict/citation/privacy/safety validation and downstream authorization/transaction fences remain. No hidden adapter retries or rejected-output echo. Gateway can admit at most one safe correction within shared actual-attempt/output-reservation/deadline ceilings. Unsafe/auth/privacy failures cannot trigger correction or acceptance-seeking retries. Contract failures degrade task observations without opening transport circuits; actual network/protocol/rate/quota failures retain bounded circuit protection.
+
+Environment stays 15000 ms / 45000 ms / max3 and existing output total3600. Policy adds CF practice/evaluation timeout min25s/2xconfigured/configured+10s, clamped to deadline; other timeouts unchanged. Per-attempt caps700 evidence and1800 longer tasks are conservative reservations within the shared total, not billed usage. No guarantee of three dispatches when tokens/time are exhausted. Admin task metadata reflects the same policy.
+
+Evaluation recovery requires an explicit stable operationId, current ownership/scope/evidence, same immutable answers/hash, recoverable prior failure, retry/concurrency admission and latest-pointer fencing. Max two explicit retries after original evaluation; new run identities preserve failed history. Concurrent operations coalesce and persist aliases. Finalized submissions never reopen; old empty-body recovery callers only reattach. Actual private keys/answers remain segregated until authorized completed evaluation.
+
+Latest report docs/PHASE043_RELIABILITY.md; recovery milestones A-F under artifacts/phase043, final milestoneF-reliability-source.zip plus manifests. All new strict/tests/build/integration/browser/live checks are UNEXECUTED or BLOCKED. Do not rerun rejected npm commands, indirect equivalents or disable telemetry to bypass prior review. Source hashes only establish preservation. Full earlier phase integration and Phase04.3 acceptance remain pending; process-local circuit/worker and Hub/index/performance limitations remain documented. Preserve newer work over old checkpoints.
+
+## Latest authorized Practice & Learning Hub — 5 December 2026
+
+The user authorizes saved student practice history/results retrieval and premium Hub navigation. Reuse Copilot generation and existing owned submission/evaluation contracts; never expose private answer keys before completed authorized evaluation. New saved-state metadata must lock any recorded submission even while evaluation is pending/failed. Recovery only reattaches the original operation/responses via existing idempotency; it does not restart terminal provider execution or allow resubmission. History/counts use actual current authorized records, bounded to newest 1000 with visible scope/limited labels. Do not invent scores or claim broader totals.
+
+Preserve complete provider infrastructure/prompts/validation/contracts/configuration/environment and execution budgets. No application rebuild, dependency/provider install, Firebase/reset/reseed/delete/restart, push/deploy or Phase 05. Prior telemetry restriction still forbids executable checks or indirect bypass; new tests are UNEXECUTED. Composite index was defined, not deployed. Browser/index/performance verification pending. Read docs/PRACTICE_LEARNING_HUB.md; latest incremental checkpoint artifacts/practice-hub/milestone02-learning-hub-source.zip plus manifests supersedes older paths. Full integration/acceptance remains pending.
+
+## Latest authorized Examiner / Practice draft fix — 5 December 2026
+
+The user authorizes a targeted application-level Examiner/tool contract repair. Generic AI questions are optional but the strict draft tool requires 1-3; absent/normalized-null questions explain the source-confirmed contract gap after general validation. Require the existing-strength shared practiceAssessmentDraftSchema only for Examiner practice output before tool dispatch/model_completed, with safe AI_EXAMINER_OUTPUT diagnostics. Do not weaken schemas, synthesize missing answers/questions, alter official records or hide failures. Tool diagnostics contain only canonical field paths/allowlisted codes, never values, unknown keys, private answers or credentials. Public/private answer-key separation, scope guards and submission protections remain intact. Provider success is not completed practice generation.
+
+Preserve all AI transport/gateway/configuration, Groq/Cloudflare behavior, actual environment, 15000 ms / 45000 ms / 3-attempt budgets, circuits and Evidence Review. No dependencies, Firebase/reset/reseed/restart, live API, push/deploy or Phase 05. Previous telemetry keep-blocked restrictions still prohibit executable verification and indirect variants. New lifecycle/invalid-input/fallback regressions are source only, UNEXECUTED. Separate live Groq Examiner rejection remains unresolved. Read docs/EXAMINER_PRACTICE_FIX.md; current incremental recovery is artifacts/examiner-tool-fix/milestone02-examiner-source.zip plus manifests, superseding older paths. Full acceptance remains pending.
+
+## Latest authorized targeted Groq investigation — 5 December 2026
+
+This instruction supersedes earlier Cloudflare-only scope for diagnostic forwarding: the user now authorizes Groq safe validation classification and successful fallback metadata correction. Preserve both operational providers and successful user-reported workflow failover. Add only content-free validation stages/canonical paths/enum codes; no raw academic output, unknown property names or credentials. Success error/reason must be null; prior failure is optional fallbackReason context, not its own error. Legacy UI must distinguish context without rewriting records. Shared classifier compatibility export remains available; authoritative validation and all transport code are unchanged. No speculative provider prompt changes without field-level evidence.
+
+Current environment was observed as Groq/Cloudflare, 15-second transport timeout, 45-second workflow deadline, max 3 attempts; preserve it byte-for-byte. No retry/circuit/budget/authorization/privacy change, provider/dependency addition, Firebase operation, push/deployment or Phase 05. Existing telemetry keep-blocked decision still forbids executable verification or indirect variants. New Groq and additive frontend regression source is UNEXECUTED. Read docs/GROQ_VALIDATION_INVESTIGATION.md. Latest recovery artifacts/groq-validation/milestone02-source.zip and manifests supersede prior paths; older reports below are historical. Exact historical Groq failing field and full acceptance remain pending.
 
 ## Latest Phase 04.2 reliability recovery — 5 December 2026
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { workflowStartSchema, workflowDecisionSchema, practiceSubmitSchema, type UserProfile } from '@aegis/shared';
+import { workflowStartSchema, workflowDecisionSchema, practiceSubmitSchema, practiceAssessmentDraftSchema, type UserProfile } from '@aegis/shared';
 import { CommandCenterRepository, recordKey } from '../src/repositories/command-center.js';
 import { MemoryAcademicStore } from './academic-store.js';
 import { parseEnv } from '../src/config/env.js';
@@ -13,7 +13,7 @@ import { decodedToken } from './fixtures.js';
 import { injectHttp } from './inject-http.js';
 import { z } from 'zod';
 import { createGateway } from '../src/services/ai/gateway.js';
-import type { RawCompletion } from '../src/services/ai/transports.js';
+import type { RawCompletion, TransportRequest } from '../src/services/ai/transports.js';
 
 export function workflowFixture(provider?: AIProvider, overrides: Record<string, string> = {}) {
   const store = new MemoryAcademicStore(), at = '2026-11-01T12:00:00.000Z', base = { institutionId: 'institution-a', createdAt: at, updatedAt: at, synthetic: true };
@@ -340,5 +340,241 @@ describe('Phase 04 bounded orchestration', () => {
     f.store.records.set('agentExecutionBudgets/global', { starts: [], leases: Array.from({ length: 4 }, (_value, index) => ({ runId: `active-${index}`, expiresAt: Date.now() + 60000 })) });
     await expect(repository.diagnoseProvider(f.admin, { operationId: randomUUID(), provider: 'groq', kind: 'inference' }, f.context())).rejects.toMatchObject({ status: 429, code: 'AI_DIAGNOSTIC_BUSY', message: expect.stringContaining('No upstream request was dispatched') });
     expect(diagnose).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('Targeted Examiner draft contract and owned practice lifecycle', () => {
+  const question = () => ({ prompt: 'Explain how a Python function returns a value.', referenceAnswer: 'Private reference answer: return sends a value to the caller.', rubric: 'Private rubric: explain the returned value.' });
+  const options = (mode: 'groq' | 'cloudflare' | 'fallback') => ({ AI_PROVIDER: 'auto', AI_PROVIDER_ORDER: 'groq,cloudflare', AI_TIMEOUT_MS: '15000', AI_WORKFLOW_TIMEOUT_MS: '45000', AI_WORKFLOW_MAX_CALLS: '3', GROQ_API_KEY: mode === 'cloudflare' ? '' : 'synthetic-groq-key', GROQ_MODEL: 'openai/gpt-oss-20b', CLOUDFLARE_ACCOUNT_ID: 'synthetic-account', CLOUDFLARE_API_TOKEN: 'synthetic-cloudflare-token', CLOUDFLARE_AI_MODEL: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', AI_PROVIDER_ALLOWLIST: 'groq,cloudflare', AI_FREE_TIER_CONFIRMED: 'groq,cloudflare', AI_FREE_MODELS: 'groq:openai/gpt-oss-20b,cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast', AI_JSON_SCHEMA_MODELS: 'groq:openai/gpt-oss-20b', AI_JSON_OBJECT_MODELS: 'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast', AI_SYNTHETIC_INSTITUTIONS: 'institution-a', AI_MAX_RETRIES: '0' });
+  const completion = (request: { input: Parameters<AIProvider['generate']>[0] }, model: string): RawCompletion => ({ output: { summary: 'Private practice is advisory and based on the selected topic.', evidenceIds: request.input.evidence.map(e => e.id), uncertainty: 'conditional', recommendations: [], requiresHumanApproval: true, ...(request.input.purpose === 'evaluate' ? { practiceFeedback: { score: 80, feedback: 'Review the explanation of returned values.' } } : { questions: [question()] }) }, actualModel: model, upstream: null, httpStatus: 200, usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 } });
+  it.each(['groq', 'cloudflare', 'fallback'] as const)('completes %s generation, strict draft tooling, persistence and owned submission without official writes', async mode => {
+    const configuration = options(mode), f = workflowFixture(undefined, configuration);
+    const official = () => JSON.stringify([...f.store.records].filter(([key]) => /^(?:assessments|assessmentAttempts|attendanceRecords|topicMastery)\//.test(key)));
+    const before = official();
+    const groq = vi.fn(async (request: { input: Parameters<AIProvider['generate']>[0] }): Promise<RawCompletion> => mode === 'fallback' ? { ...completion(request, 'openai/gpt-oss-20b'), output: { summary: 'Synthetic deliberately invalid test output.', evidenceIds: [], uncertainty: 'conditional', recommendations: [], requiresHumanApproval: 'true' } } : completion(request, 'openai/gpt-oss-20b'));
+    const cloudflare = vi.fn(async (request: { input: Parameters<AIProvider['generate']>[0] }): Promise<RawCompletion> => completion(request, '@cf/meta/llama-3.3-70b-json'));
+    const gateway = createGateway(parseEnv({ ...localEnv, ...configuration }), { groq: { complete: groq, connectivity: async () => undefined }, cloudflare: { complete: cloudflare, connectivity: async () => undefined } }), repository = f.center.workflows(gateway);
+    const run = await repository.start(f.student, f.request('practice'), f.context()); await repository.settle(run.id);
+    const detail = await repository.detail(f.student, run.id);
+    expect(detail.run.status).toBe('completed'); expect(detail.run.providerMode).toBe(mode === 'groq' ? 'groq' : 'cloudflare');
+    const practiceId = detail.run.result?.practiceId; if (!practiceId) throw new Error('Practice draft missing');
+    const draft = await repository.practice(f.student, practiceId);
+    expect(draft.questions).toEqual([{ id: 'question-1', prompt: question().prompt }]); expect(draft.evaluation).toBeNull();
+    expect(JSON.stringify({ detail, draft })).not.toMatch(/Private reference answer|Private rubric/);
+    expect(f.store.records.get(`agentPracticeSecrets/${practiceId}`)?.questions).toEqual([{ ...question(), id: 'question-1' }]);
+    expect(detail.events.findIndex(event => event.type === 'model_completed' && event.agent === 'examiner')).toBeLessThan(detail.events.findIndex(event => event.type === 'tool_completed' && event.tool === 'createPracticeAssessmentDraft'));
+    expect(detail.events.some(event => event.type === 'workflow_completed')).toBe(true);
+    if (mode === 'fallback') { expect(detail.run.usage.modelAttempts).toBe(2); expect(detail.run.providerAttempts.find(event => event.state === 'failed')?.provider).toBe('groq'); }
+    if (mode === 'groq') expect(cloudflare).not.toHaveBeenCalled();
+    await expect(repository.practice(f.other, practiceId)).rejects.toMatchObject({ status: 403 });
+    const submission = practiceSubmitSchema.parse({ operationId: randomUUID(), answers: [{ questionId: 'question-1', response: 'A return statement sends a result to its caller.' }] });
+    const evaluation = await repository.submitPractice(f.student, practiceId, submission, f.context()); await repository.settle(evaluation.id);
+    expect((await repository.detail(f.student, evaluation.id)).run.status).toBe('completed');
+    const reviewed = await repository.practice(f.student, practiceId);
+    expect(reviewed.submitted).toBe(true); expect(reviewed.evaluation?.answers[0]?.referenceAnswer).toBe(question().referenceAnswer);
+    expect((await repository.submitPractice(f.student, practiceId, submission, f.context())).id).toBe(evaluation.id);
+    expect(official()).toBe(before);
+  });
+  it.each(['missing', 'null'] as const)('rejects %s questions at purpose validation with one bounded correction and no draft tool', async shape => {
+    // Isolate the rejected-primary/correction path. Every transport is mocked,
+    // including the ineligible secondary, so this fixture can never call an API.
+    const configuration = { ...options('groq'), AI_PROVIDER_ALLOWLIST: 'groq' }, f = workflowFixture(undefined, configuration);
+    const official = () => JSON.stringify([...f.store.records].filter(([key]) => /^(?:assessments|assessmentAttempts|attendanceRecords|topicMastery)\//.test(key))), before = official();
+    const complete = vi.fn(async (request: TransportRequest): Promise<RawCompletion> => ({ ...completion(request, 'openai/gpt-oss-20b'), output: { summary: 'Only a generic interpretation was returned.', evidenceIds: request.input.evidence.map(e => e.id), uncertainty: 'conditional', recommendations: [], requiresHumanApproval: true, ...(shape === 'null' ? { questions: null } : {}) } }));
+    const cloudflare = vi.fn(async (request: TransportRequest) => completion(request, '@cf/meta/llama-3.3-70b-instruct-fp8-fast'));
+    const gateway = createGateway(parseEnv({ ...localEnv, ...configuration }), { groq: { complete, connectivity: async () => undefined }, cloudflare: { complete: cloudflare, connectivity: async () => undefined } }), repository = f.center.workflows(gateway);
+    const run = await repository.start(f.student, f.request('practice'), f.context()); await repository.settle(run.id);
+    const detail = await repository.detail(f.student, run.id);
+    // Both admitted outputs failed the purpose contract, before Examiner/tool
+    // success. Aggregate routing exhaustion must retain each precise rejection.
+    expect(detail.run).toMatchObject({ status: 'failed', result: null, error: { code: 'AI_ALL_PROVIDERS_UNAVAILABLE' }, usage: { modelRequests: 1, modelAttempts: 2, reservedAttempts: 2, reservedOutputTokens: 3600 } });
+    expect(detail.run.error?.toolValidation).toBeUndefined();
+    const failed = detail.run.providerAttempts.filter(attempt => attempt.state === 'failed');
+    expect(failed).toHaveLength(2);
+    for (const attempt of failed) expect(attempt).toMatchObject({ provider: 'groq', error: 'AI_OUTPUT_VALIDATION_FAILED', errorOrigin: 'validation', upstreamStatus: 200, outputTokenLimit: 1800, validation: { stage: 'contract', issues: [{ path: 'questions', code: 'missing_required' }] } });
+    expect(failed.filter(attempt => attempt.correction)).toHaveLength(1);
+    expect(detail.events.some(event => event.type === 'provider_attempt_succeeded')).toBe(false);
+    expect(detail.events.some(event => event.type === 'tool_requested' && event.tool === 'createPracticeAssessmentDraft')).toBe(false);
+    expect(detail.events.some(event => event.type === 'model_completed' && event.agent === 'examiner')).toBe(false);
+    expect([...f.store.records.keys()].filter(key => key.startsWith('agentPracticeDrafts/') || key.startsWith('agentPracticeSecrets/'))).toHaveLength(0);
+    expect(detail.events.some(event => event.type === 'workflow_completed')).toBe(false);
+    expect(complete).toHaveBeenCalledTimes(2); expect(cloudflare).not.toHaveBeenCalled();
+    expect(complete.mock.calls.map(([request]) => request.maxOutputTokens)).toEqual([1800, 1800]);
+    expect(complete.mock.calls[0]?.[0].correction).toBeUndefined();
+    expect(complete.mock.calls[1]?.[0].correction).toEqual({ stage: 'contract', issues: [{ path: 'questions', code: 'missing_required' }] });
+    expect(JSON.stringify(detail)).not.toContain('Only a generic interpretation was returned.');
+    expect(official()).toBe(before);
+  });
+  it('retains both question-contract failures when fallback exhausts the output reservation before correction', async () => {
+    const configuration = options('groq'), f = workflowFixture(undefined, configuration);
+    const invalid = (request: TransportRequest, model: string): RawCompletion => ({ ...completion(request, model), output: { summary: 'Only a generic interpretation was returned.', evidenceIds: request.input.evidence.map(e => e.id), uncertainty: 'conditional', recommendations: [], requiresHumanApproval: true } });
+    const groq = vi.fn(async (request: TransportRequest) => invalid(request, 'openai/gpt-oss-20b'));
+    const cloudflare = vi.fn(async (request: TransportRequest) => invalid(request, '@cf/meta/llama-3.3-70b-instruct-fp8-fast'));
+    const repository = f.center.workflows(createGateway(parseEnv({ ...localEnv, ...configuration }), { groq: { complete: groq, connectivity: async () => undefined }, cloudflare: { complete: cloudflare, connectivity: async () => undefined } }));
+    const run = await repository.start(f.student, f.request('practice'), f.context()); await repository.settle(run.id);
+    const detail = await repository.detail(f.student, run.id);
+    expect(detail.run).toMatchObject({ status: 'failed', result: null, error: { code: 'AI_BUDGET_EXHAUSTED' }, usage: { modelRequests: 1, modelAttempts: 2, reservedAttempts: 2, reservedOutputTokens: 3600 } });
+    const failed = detail.run.providerAttempts.filter(attempt => attempt.state === 'failed');
+    expect(failed.map(attempt => attempt.provider)).toEqual(['groq', 'cloudflare']);
+    for (const attempt of failed) expect(attempt).toMatchObject({ error: 'AI_OUTPUT_VALIDATION_FAILED', outputTokenLimit: 1800, validation: { stage: 'contract', issues: [{ path: 'questions', code: 'missing_required' }] } });
+    expect(groq).toHaveBeenCalledTimes(1); expect(cloudflare).toHaveBeenCalledTimes(1);
+    expect(detail.run.providerAttempts.some(attempt => attempt.correction)).toBe(false);
+    expect(detail.events.some(event => event.type === 'provider_attempt_succeeded' || event.type === 'model_completed' && event.agent === 'examiner' || event.tool === 'createPracticeAssessmentDraft')).toBe(false);
+    expect([...f.store.records.keys()].filter(key => key.startsWith('agentPracticeDrafts/') || key.startsWith('agentPracticeSecrets/'))).toHaveLength(0);
+    expect(JSON.stringify(detail)).not.toContain('Only a generic interpretation was returned.');
+  });
+  it.each([
+    { questions: [] },
+    { questions: [question(), question(), question(), question()] },
+    { questions: [{ ...question(), referenceAnswer: 42 }] },
+    { questions: [{ ...question(), id: 'client-supplied-id', options: ['private answer'], correctAnswer: 'private answer' }] },
+    { questions: [{ ...question(), rubric: 'x' }] },
+  ])('rejects invalid private draft inputs without content in safe diagnostics', async input => {
+    const f = workflowFixture(), twin = await f.center.intelligence().twin(f.student);
+    const context: AgentToolContext = { actor: f.student, request: f.request('practice'), snapshot: twin.snapshot, groups: [], signal: new AbortController().signal, reauthorize: async () => undefined };
+    expect(practiceAssessmentDraftSchema.safeParse(input).success).toBe(false);
+    try { await executeAgentTool('createPracticeAssessmentDraft', input, context); throw new Error('Invalid input accepted'); }
+    catch (error) {
+      expect(error).toMatchObject({ code: 'AGENT_TOOL_INPUT', toolValidation: { tool: 'createPracticeAssessmentDraft', boundary: 'tool_input' } });
+      const report = z.object({ toolValidation: z.unknown() }).parse(error).toolValidation;
+      expect(JSON.stringify(report)).not.toMatch(/Private reference answer|Private rubric|private answer|client-supplied-id/);
+    }
+    expect([...f.store.records.keys()].filter(key => key.startsWith('agentPractice'))).toHaveLength(0);
+  });
+  it('does not infer or manufacture private questions for an otherwise valid generic response', () => {
+    expect(practiceAssessmentDraftSchema.safeParse({ questions: undefined }).success).toBe(false);
+    expect(practiceAssessmentDraftSchema.safeParse({ questions: [question()] }).success).toBe(true);
+  });
+  it('preserves Evidence Review with a valid interpretation that contains no practice questions', async () => {
+    const generate: AIProvider['generate'] = async input => ({ mode: 'groq', model: 'openai/gpt-oss-20b', output: { summary: 'Review the recorded evidence; causes are unknown.', evidenceIds: input.evidence.map(item => item.id), uncertainty: 'conditional', recommendations: [], requiresHumanApproval: true }, metrics: { attempts: 1, durationMs: 1 } });
+    const f = workflowFixture({ generate }, options('groq'));
+    const run = await f.repository.start(f.student, f.request('evidence_review'), f.context()); await f.repository.settle(run.id);
+    expect((await f.repository.detail(f.student, run.id)).run.status).toBe('completed');
+    expect([...f.store.records.keys()].filter(key => key.startsWith('agentPractice'))).toHaveLength(0);
+  });
+});
+
+
+describe('Saved student Practice & Learning history', () => {
+  async function draft(f: ReturnType<typeof workflowFixture>, topic = 'Python functions') {
+    const run = await f.repository.start(f.student, { ...f.request('practice'), topic }, f.context()); await f.repository.settle(run.id);
+    const id = (await f.repository.detail(f.student, run.id)).run.result?.practiceId;
+    if (!id) throw new Error('Practice fixture did not complete'); return id;
+  }
+  it('retrieves saved drafts through a new repository after refresh and keeps keys out of history', async () => {
+    const f = workflowFixture(), id = await draft(f), reopened = f.center.workflows();
+    expect(await reopened.practice(f.student, id)).toMatchObject({ status: 'unattempted', submitted: false, submission: null, evaluation: null });
+    const history = await reopened.practiceHistory(f.student, {});
+    expect(history.counts).toMatchObject({ generated: 1, unattempted: 1, evaluated: 0 }); expect(history.items[0]?.id).toBe(id);
+    expect(JSON.stringify(history)).not.toMatch(/referenceAnswer|rubric|responses/);
+    await expect(reopened.practice(f.other, id)).rejects.toMatchObject({ status: 403 });
+    await expect(reopened.practiceHistory(f.admin, {})).rejects.toMatchObject({ status: 403 });
+    await expect(reopened.practice({ ...f.student, institutionId: 'other-institution' }, id)).rejects.toMatchObject({ status: 403 });
+  });
+  it('restores completed responses and reviewed results without allowing a second submission', async () => {
+    const f = workflowFixture(), id = await draft(f), before = await f.repository.practice(f.student, id);
+    const answers = practiceSubmitSchema.parse({ operationId: randomUUID(), answers: before.questions.map(question => ({ questionId: question.id, response: 'My saved response explains a returned value.' })) });
+    const run = await f.repository.submitPractice(f.student, id, answers, f.context()); await f.repository.settle(run.id);
+    const reopened = f.center.workflows(), saved = await reopened.practice(f.student, id);
+    expect(saved).toMatchObject({ status: 'evaluated', submitted: true, submission: { runId: run.id, answers: answers.answers } }); expect(saved.evaluation?.answers.length).toBe(before.questions.length);
+    expect((await reopened.practiceHistory(f.student, {})).counts.evaluated).toBe(1);
+    expect((await reopened.recoverPractice(f.student, id, f.context())).id).toBe(run.id);
+    await expect(reopened.submitPractice(f.student, id, { ...answers, operationId: randomUUID(), answers: answers.answers.map(answer => ({ ...answer, response: 'Changed answer.' })) }, f.context())).rejects.toMatchObject({ code: 'AI_PRACTICE_SUBMITTED' });
+  });
+  it('reattaches interrupted evaluation idempotently, exposes saved responses and never unlocks or leaks keys', async () => {
+    const mock = new MockAIProvider();
+    const generate: AIProvider['generate'] = async (input, signal) => input.purpose === 'evaluate' ? new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new ProviderError('AI_CANCELLED', false)), { once: true }); if (signal?.aborted) reject(new ProviderError('AI_CANCELLED', false)); }) : mock.generate(input);
+    const f = workflowFixture({ generate }), id = await draft(f), saved = await f.repository.practice(f.student, id);
+    const answers = practiceSubmitSchema.parse({ operationId: randomUUID(), answers: saved.questions.map(question => ({ questionId: question.id, response: 'Persist this response while evaluation waits.' })) });
+    const run = await f.repository.submitPractice(f.student, id, answers, f.context());
+    const pending = await f.repository.practice(f.student, id);
+    expect(pending).toMatchObject({ status: 'pending', submitted: true, evaluation: null, submission: { answers: answers.answers } });
+    expect(JSON.stringify(pending)).not.toMatch(/referenceAnswer|rubric/);
+    expect((await f.repository.recoverPractice(f.student, id, f.context())).id).toBe(run.id);
+    await f.repository.cancel(f.student, run.id, f.context()); await f.repository.settle(run.id);
+    expect(await f.repository.practice(f.student, id)).toMatchObject({ status: 'failed', submitted: true, evaluation: null, submission: { answers: answers.answers } });
+    expect((await f.repository.recoverPractice(f.student, id, f.context())).id).toBe(run.id);
+    expect([...f.store.records.keys()].filter(key => key.startsWith('agentPracticeAttempts/'))).toHaveLength(1);
+  });
+  it('filters and paginates persisted history with real counts', async () => {
+    const f = workflowFixture(); await draft(f, 'Python functions'); await draft(f, 'Python loops');
+    const page = await f.repository.practiceHistory(f.student, { limit: 1 }); expect(page.counts.generated).toBe(2); expect(page.nextCursor).not.toBeNull();
+    const next = await f.repository.practiceHistory(f.student, { limit: 1, after: page.nextCursor ?? undefined }); expect(next.items[0]?.id).not.toBe(page.items[0]?.id);
+    expect((await f.repository.practiceHistory(f.student, { topic: 'loops', difficulty: 'introductory', subjectId: 'python' })).items).toHaveLength(1);
+  });
+  it('fails closed if a saved attempt does not belong to the draft owner', async () => {
+    const f = workflowFixture(), id = await draft(f);
+    f.store.records.set(`agentPracticeAttempts/${id}`, { institutionId: 'institution-a', ownerId: 'other', practiceId: id });
+    await expect(f.repository.practice(f.student, id)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+
+describe('Phase 04.3 bounded immutable-submission evaluation recovery', () => {
+  async function prepare(f: ReturnType<typeof workflowFixture>) {
+    const generated = await f.repository.start(f.student, f.request('practice'), f.context()); await f.repository.settle(generated.id);
+    const practiceId = (await f.repository.detail(f.student, generated.id)).run.result?.practiceId;
+    if (!practiceId) throw new Error('Practice fixture missing');
+    const draft = await f.repository.practice(f.student, practiceId);
+    const answers = practiceSubmitSchema.parse({ operationId: randomUUID(), answers: draft.questions.map(question => ({ questionId: question.id, response: 'My original immutable saved response.' })) });
+    const run = await f.repository.submitPractice(f.student, practiceId, answers, f.context()); await f.repository.settle(run.id);
+    return { practiceId, answers, run };
+  }
+  it('records a new evaluation, coalesces concurrent recovery operations and finalizes once without changing answers or official records', async () => {
+    const mock = new MockAIProvider(); let evaluations = 0, release: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const generate: AIProvider['generate'] = async input => {
+      if (input.purpose === 'evaluate') { if (++evaluations === 1) throw new ProviderError('AI_TIMEOUT', true); await gate; }
+      return mock.generate(input);
+    };
+    const f = workflowFixture({ generate }), { practiceId, answers, run } = await prepare(f);
+    const original = f.store.records.get(`agentPracticeAttempts/${practiceId}`), official = f.store.records.get('assessmentAttempts/result4')?.score;
+    expect((await f.repository.practice(f.student, practiceId)).submission?.canRetry).toBe(true);
+    const a = randomUUID(), b = randomUUID();
+    const [first, second] = await Promise.all([f.repository.recoverPractice(f.student, practiceId, f.context(), a), f.repository.recoverPractice(f.student, practiceId, f.context(), b)]);
+    expect(first.id).toBe(second.id); expect(first.id).not.toBe(run.id);
+    expect((await f.repository.recoverPractice(f.student, practiceId, f.context(), a)).id).toBe(first.id);
+    const pending = await f.repository.practice(f.student, practiceId);
+    expect(pending).toMatchObject({ status: 'pending', submitted: true, evaluation: null }); expect(JSON.stringify(pending)).not.toMatch(/referenceAnswer|rubric/);
+    const attempt = f.store.records.get(`agentPracticeAttempts/${practiceId}`);
+    expect(attempt?.responses).toEqual(original?.responses); expect(attempt?.responseHash).toBe(original?.responseHash); expect(attempt?.createdAt).toBe(original?.createdAt);
+    release(); await f.repository.settle(first.id);
+    expect((await f.repository.practice(f.student, practiceId)).status).toBe('evaluated');
+    expect((await f.repository.detail(f.student, run.id)).run.status).toBe('failed');
+    expect((await f.repository.recoverPractice(f.student, practiceId, f.context(), randomUUID())).id).toBe(first.id);
+    expect([...f.store.records.keys()].filter(key => key.startsWith('agentPracticeAttempts/'))).toHaveLength(1);
+    expect([...f.store.records.keys()].filter(key => key.startsWith('agentPracticeEvaluationRuns/'))).toHaveLength(2);
+    expect(f.store.records.get('assessmentAttempts/result4')?.score).toBe(official);
+    await expect(f.repository.submitPractice(f.student, practiceId, { ...answers, operationId: randomUUID(), answers: answers.answers.map(answer => ({ ...answer, response: 'Altered resubmission.' })) }, f.context())).rejects.toMatchObject({ code: 'AI_PRACTICE_SUBMITTED' });
+    await expect(f.repository.recoverPractice(f.other, practiceId, f.context(), randomUUID())).rejects.toMatchObject({ status: 403 });
+    await expect(f.repository.recoverPractice({ ...f.student, institutionId: 'other-institution' }, practiceId, f.context(), randomUUID())).rejects.toMatchObject({ status: 403 });
+  });
+  it('bounds repeat recovery to two explicit new executions and preserves every failed run', async () => {
+    const mock = new MockAIProvider(), generate: AIProvider['generate'] = async input => { if (input.purpose === 'evaluate') throw new ProviderError('AI_NETWORK_ERROR', true); return mock.generate(input); };
+    const f = workflowFixture({ generate }), { practiceId } = await prepare(f);
+    for (let index = 0; index < 2; index++) { const run = await f.repository.recoverPractice(f.student, practiceId, f.context(), randomUUID()); await f.repository.settle(run.id); }
+    expect((await f.repository.practice(f.student, practiceId)).submission).toMatchObject({ canRetry: false, retryCount: 2 });
+    await expect(f.repository.recoverPractice(f.student, practiceId, f.context(), randomUUID())).rejects.toMatchObject({ status: 409 });
+    expect([...f.store.records.keys()].filter(key => key.startsWith('agentPracticeEvaluationRuns/'))).toHaveLength(3);
+  });
+  it('never retries privacy failures or changes evidence to make a retry pass', async () => {
+    const mock = new MockAIProvider(), generate: AIProvider['generate'] = async input => { if (input.purpose === 'evaluate') throw new ProviderError('AI_PRIVACY_POLICY', false); return mock.generate(input); };
+    const f = workflowFixture({ generate }), { practiceId } = await prepare(f);
+    expect((await f.repository.practice(f.student, practiceId)).submission?.canRetry).toBe(false);
+    await expect(f.repository.recoverPractice(f.student, practiceId, f.context(), randomUUID())).rejects.toMatchObject({ status: 409 });
+    expect([...f.store.records.keys()].filter(key => key.startsWith('agentPracticeEvaluationRuns/'))).toHaveLength(1);
+  });
+  it('expires an abandoned persisted evaluation on reconnect and admits an explicit bounded retry', async () => {
+    const mock = new MockAIProvider(); let evaluations = 0;
+    const generate: AIProvider['generate'] = async input => { if (input.purpose === 'evaluate' && ++evaluations === 1) throw new ProviderError('AI_TIMEOUT', true); return mock.generate(input); };
+    const f = workflowFixture({ generate }), { practiceId, run } = await prepare(f), stored = f.store.records.get(`agentWorkflowRuns/${run.id}`);
+    if (!stored) throw new Error('Evaluation fixture missing');
+    f.store.records.set(`agentWorkflowRuns/${run.id}`, { ...stored, status: 'running', error: null, completedAt: null, leaseExpiresAt: new Date(Date.now() - 1000).toISOString() });
+    const restarted = f.center.workflows({ generate });
+    expect((await restarted.practice(f.student, practiceId)).submission?.canRetry).toBe(true);
+    const retry = await restarted.recoverPractice(f.student, practiceId, f.context(), randomUUID()); await restarted.settle(retry.id);
+    expect((await restarted.practice(f.student, practiceId)).status).toBe('evaluated');
+    expect((await restarted.detail(f.student, run.id)).run.status).toBe('expired');
   });
 });
