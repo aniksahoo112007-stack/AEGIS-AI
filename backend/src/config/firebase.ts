@@ -9,9 +9,15 @@ export function firebaseServices(env: Env) {
     process.env.FIREBASE_AUTH_EMULATOR_HOST = env.FIREBASE_AUTH_EMULATOR_HOST;
     process.env.FIRESTORE_EMULATOR_HOST = env.FIRESTORE_EMULATOR_HOST;
   }
-  const app = getApps()[0] ?? initializeApp({
+  const existing = getApps()[0];
+  const app = existing ?? initializeApp({
     projectId: env.FIREBASE_PROJECT_ID,
     ...(env.FIREBASE_MODE === 'production' ? { credential: applicationDefault() } : {}),
   });
-  return { auth: getAuth(app), db: getFirestore(app) };
+  const db = getFirestore(app);
+  // google-gax checks the universe before opening an emulator channel. Supplying
+  // it explicitly prevents ADC/instance-metadata discovery for this local mode.
+  // Production continues to use the existing Application Default Credentials.
+  if (env.FIREBASE_MODE === 'emulator' && !existing) db.settings({ universeDomain: 'googleapis.com' });
+  return { auth: getAuth(app), db };
 }

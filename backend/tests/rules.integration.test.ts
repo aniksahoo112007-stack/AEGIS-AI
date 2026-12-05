@@ -8,7 +8,9 @@ const uid = `test-rules-${randomUUID()}`;
 const foreign = `${uid}-foreign`;
 beforeAll(async () => {
   if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Use npm run test:integration with Firestore emulator.');
-  environment = await initializeTestEnvironment({ projectId: 'demo-aegis-ai', firestore: { host: '127.0.0.1', port: 8080, rules: await readFile(new URL('../../firebase/firestore.rules', import.meta.url), 'utf8') } });
+  const host = process.env.FIRESTORE_EMULATOR_HOST.split(':');
+  if (!['127.0.0.1', 'localhost'].includes(host[0] ?? '') || !/^\d+$/.test(host[1] ?? '') || !(process.env.FIREBASE_PROJECT_ID ?? 'demo-aegis-ai').startsWith('demo-')) throw new Error('Integration rules tests require a local demo emulator.');
+  environment = await initializeTestEnvironment({ projectId: process.env.FIREBASE_PROJECT_ID ?? 'demo-aegis-ai', firestore: { host: host[0], port: Number(host[1]), rules: await readFile(new URL('../../firebase/firestore.rules', import.meta.url), 'utf8') } });
   await environment.withSecurityRulesDisabled(async context => {
     const db = context.firestore();
     await setDoc(doc(db, 'users', uid), { id: uid, institutionId: 'test-institution', role: 'student', status: 'active' });
@@ -22,6 +24,15 @@ afterAll(async () => {
   await environment.cleanup();
 });
 describe('client database boundary', () => {
+  it('denies Phase 02 goals, attendance, history and operation ledger writes for every client role', async () => {
+    for (const role of ['student', 'faculty', 'administrator']) {
+      const db = environment.authenticatedContext(uid, { role, institutionId: 'test-institution' }).firestore();
+      for (const collection of ['personalGoals', 'attendanceSessions', 'attendanceRecords', 'attendanceRevisions', 'academicOperations', 'academicUniqueCodes', 'assessmentResultRevisions', 'academicSupportNotes', 'academicIntelligence', 'intelligenceHistory', 'intelligenceOperations', 'academicEvidenceRevisions', 'academicEvidenceScopes', 'supportPolicies', 'supportPolicyRevisions']) {
+        await assertFails(setDoc(doc(db, collection, uid), { institutionId: 'test-institution', studentId: uid }));
+        await assertFails(getDoc(doc(db, collection, uid)));
+      }
+    }
+  });
   it('allows only an active user’s own profile with matching claims', async () => { const db = environment.authenticatedContext(uid, { role: 'student', institutionId: 'test-institution' }).firestore(); await assertSucceeds(getDoc(doc(db, 'users', uid))); await assertFails(getDoc(doc(db, 'users', foreign))); });
   it('denies anonymous and stale-role reads', async () => { await assertFails(getDoc(doc(environment.unauthenticatedContext().firestore(), 'users', uid))); await assertFails(getDoc(doc(environment.authenticatedContext(uid, { role: 'administrator', institutionId: 'test-institution' }).firestore(), 'users', uid))); });
   it('denies a stored profile whose id does not match its document owner', async () => {

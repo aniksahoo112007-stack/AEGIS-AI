@@ -1,3 +1,61 @@
+## Phase 04.1 additive provider metadata - 4 December 2026
+
+Existing records are not migrated or reset. agentWorkflowRuns gains a bounded providerAttempts array. Attempt metadata includes an opaque trace ID, agent/provider, configured/actual model, upstream when returned, status, times, latency, safe error/reason, remaining budget and reported usage. It never stores prompts, private response bodies, hidden reasoning or keys. A new index exemption avoids indexing this large array. New backend-only aiProviderDiagnostics stores institution/owner-bound operation hash, kind/provider, admitted/completed status and safe result. It uses direct document lookups, not an unbounded list API.
+
+Existing agentExecutionBudgets documents enforce shared workflow/diagnostic admission, with a separate administrator diagnostic start window. Provider circuit/health state and bounded same-workflow provider preferences remain process-local, not falsely described as durable shared state. Client Firestore academic access remains denied by the existing rules. No production rules/index deployment, database reset, emulator restart, seed or cleanup of the user's normal project was performed. Integration uses the separate demo-aegis-phase041-test namespace on the existing service processes; approval review blocked the run before a complete result. Any partial test fixtures belong to that isolated project.
+
+## Phase 04 additive collections - 4 December 2026
+
+No existing academic record schema, demonstration data or Firebase client permission was replaced. New backend-only collections:
+
+| Collection | Purpose |
+| --- | --- |
+| agentWorkflowRuns | Institution/owner-scoped command, bounded status, source guards/fingerprint, safe public result and usage |
+| agentWorkflowEvents | Ordered public action timeline by run/owner/institution; no prompts or hidden reasoning |
+| agentWorkflowIdempotency | Actor/institution/operation binding and request hash |
+| agentActiveRequests | Temporary semantic duplicate mapping with expiry |
+| agentExecutionBudgets | Transactional per-user/global leases and per-user start window |
+| agentProposals | Recovery/intervention advisory drafts, sources, scope, revision and decision status |
+| agentApprovalDecisions | Immutable review operation metadata and stale-cancel decisions |
+| agentPracticeDrafts | Owner-only non-official questions without reference answers |
+| agentPracticeSecrets | Backend-private answer keys/rubrics; never directly readable by Firebase clients |
+| agentPracticeAttempts | One owned response/evaluation child run and post-evaluation answer review |
+
+The global admission document contains only run IDs/expiries and is intentionally shared, rather than institution-specific. All other lookup paths enforce institution and owner/current academic scope. Additive composite indexes cover scoped run history, events, Student/Faculty proposal views and status counts. Index exemptions avoid indexing large private command/result/rubric payloads. Index/rule production provisioning is NOT performed in this execution. No retention job/TTL policy is deployed; storage lifecycle needs institutional policy before production. Existing immutable auditLogs receives safe agent lifecycle/review actions.
+
+## Current Phase 02 data extension — 4 December 2026
+
+The original Phase 01 schema below is historical where superseded here. All academic client reads/writes remain denied. The Admin-backed API rechecks current authorization and referenced record scope.
+
+| Collection | Identity / additional fields | Write boundary |
+| --- | --- | --- |
+| departments | name, unique uppercase code, status, revision | Institution admin; code immutable; active-reference archive checks |
+| classrooms | Existing fields + academicYear, section, revision | Admin; active same-institution department/faculty |
+| subjects | Existing fields + code, facultyIds, departmentId, revision | Admin; same classroom department and assigned active faculty |
+| enrollments | Existing unique IDs reused; otherwise SHA-256(institution,classroom,student); revision | Admin; Student must already have trusted institutional membership |
+| attendanceSessions | SHA-256(institution,classroom,subject,date,session), records[], recordedBy, revision | Faculty assigned to classroom AND subject |
+| attendanceRecords | New IDs SHA-256(sessionId,studentId); optional sessionId/revision | Official transactional writer; legacy IDs valid |
+| attendanceRevisions | SHA-256(sessionId,oldRevision), prior session + correction metadata | Append-only server history |
+| assessments | Existing fields + createdBy/revision; legacy reads default null/0 | Owning assigned faculty; draft→published→closed |
+| assessmentAttempts | Deterministic new IDs; unique legacy IDs reused; feedback/revision | Owning faculty; marks bounded by assessment maximum |
+| assessmentResultRevisions | SHA-256(resultId,oldRevision), prior result + correction metadata | Append-only server history |
+| personalGoals | Student owner, title/kind/subjectId/target/progress/targetDate/status/revision | Own Student; no official record writes |
+| academicSupportNotes | Classroom/subject/Student/faculty IDs, observation/action/follow-up/status, author_private, revision | Author with current assignment and enrollment |
+| academicOperations | SHA-256(institution,actor,operationId), fingerprint, prior result | Server-only durable replay ledger; no automatic TTL |
+| academicUniqueCodes | SHA-256(institution,collection,uppercaseCode), targetId | Transactional reservation; archived codes not reused |
+| auditLogs | Existing fields + requestId/result/field-name summary | Append-only; safe scoped admin read; no payload contents |
+
+Metadata createdAt/updatedAt uses trusted API-server ISO UTC values. Domain class dates and assessment deadlines are separate inputs. All consequential academic/configuration writes have atomic audit and replay records. Corrections keep prior data. Existing strict legacy attendance/result/classroom/enrollment schemas accept the explicit new optional fields.
+
+Metrics are read-time source projections: attendance=present/(present+absent), excused separate, missing denominator=null. Completion counts unique submitted/graded attempts among published/closed assessments. Subject performance=graded marks/maximum marks. Duplicate/inconsistent official results raise EVIDENCE_CONFLICT. The old digitalTwins/{uid} snapshot is not recomputed and is not the new UI's metric source.
+
+Student evidence caps: 10 active classrooms; 100 subjects/goals/mastery rows; 1000 attendance/results/assessments. Truncation is explicit. Rosters cap at 100; directory pages cap at 50. Institutions use filtered count aggregation. New composite definitions correspond to actual implemented queries; default document-ID ordering is implicit. Index deployment NOT RUN.
+
+Migration is additive on loopback demo-* only: preserve existing users/claims/edited documents, add absent synthetic assignment/ownership fields and missing fixtures. Production migration NOT RUN. Legacy duplicate results/enrollments or missing owner relationships need trusted reconciliation, never silent deletion. No cascade/delete endpoint was introduced.
+
+
+---
+
 # Firestore schema and access model
 
 Firestore collections are top-level and carry `institutionId` wherever a record is institutional. Do not use broad collection scans and filter results after fetching. Phase 01 repositories implement users, classrooms/enrollments, institutional metadata and Digital Twin reads; the other entities are documented contracts for later ingestion and agent phases.
@@ -81,3 +139,19 @@ Shared strict Zod schemas validate profiles, classrooms, enrollments, attendance
 Direct document lookups need no composite index. Default single-field indexes support the trusted audit-test actor lookup. `users.academicGoal` and future event payloads are excluded from indexing to reduce unnecessary sensitive indexing.
 
 Before future endpoints are added, plan and deploy indexes for attendance `(institutionId, classroomId, studentId, date DESC)`, attempts `(institutionId, studentId, status, createdAt DESC)`, mastery `(institutionId, studentId, topicId)`, risk/recovery/interventions `(institutionId, studentId, status, updatedAt DESC)`, agent runs `(institutionId, studentId, createdAt DESC)`, events `(institutionId, runId, sequence)`, notifications `(institutionId, recipientId, read, createdAt DESC)`, and audit `(institutionId, createdAt DESC)`. These speculative indexes are documented rather than deployed. The emulator does not prove that production composite indexes exist; validate them in the approved production setup.
+
+## Additive Phase 03 collections
+
+| Collection | Purpose and scope |
+| --- | --- |
+| academicEvidenceRevisions | Transactional per-institution/student source revision; affected students only |
+| academicEvidenceScopes | Transactional per-institution/classroom revision for assessment/configuration changes |
+| academicIntelligence | Derived Student or Faculty-view snapshot, source fingerprint/revisions, subject-set signature, policy/engine and freshness |
+| intelligenceHistory | Immutable scoped measured changes, signal resolutions/supersessions and acknowledgements |
+| intelligenceOperations | Durable operation IDs for reconciliation, acknowledgements and policy writes |
+| supportPolicies | Current institution policy; demonstration fallback version 0 is not silently stored |
+| supportPolicyRevisions | Immutable configured policy versions, starting at 1 |
+
+Existing official attendance, assessments, results, goals, profiles, private faculty notes and audit records remain authoritative. Snapshot GETs never overwrite official evidence. Original legacy digitalTwin records are preserved. Client academic read/write rules remain deny-all. New indexes support chronological scoped history/audit filters and saved-evidence samples; no production index deployment was performed.
+
+The separate `npm run seed:phase03` creates missing, explicitly synthetic `phase03-*` laboratory fixtures only and rejects conflicting existing scope/claims. It was executed successfully for six new scenarios without overwriting the existing demonstration records. It does not fabricate saved signal transition history; resolution is tested through real transitions in tests.

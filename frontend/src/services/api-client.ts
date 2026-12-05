@@ -26,6 +26,27 @@ function withSignal<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+// Only the diagnostic endpoint has actionable internal admission errors. Bound
+// decoding independently so a proxy's stalled 429 body cannot stall the client.
+async function diagnosticAdmissionError(response: Response, signal: AbortSignal) {
+  if (!response.headers.get('content-type')?.includes('application/json') || !response.body) return null;
+  const reader = response.body.getReader(), deadline = new AbortController(), decoder = new TextDecoder();
+  const timer = setTimeout(() => deadline.abort(), 100), bounded = AbortSignal.any([signal, deadline.signal]);
+  let text = '', bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await withSignal(reader.read(), bounded); if (done) break;
+      bytes += value.byteLength; if (bytes > 8192) return null;
+      text += decoder.decode(value, { stream: true });
+    }
+    const body: unknown = JSON.parse(text + decoder.decode());
+    const parsed = errorSchema.safeParse(body);
+    if (parsed.success && ['AI_DIAGNOSTIC_BUSY', 'AI_DIAGNOSTIC_RATE_LIMIT'].includes(parsed.data.error.code) && parsed.data.error.message.length <= 500) return parsed.data.error;
+    return null;
+  } catch { return null; }
+  finally { clearTimeout(timer); void reader.cancel().catch(() => {}); reader.releaseLock(); }
+}
+
 // Firebase and Vite configuration remain in api.ts; this transport is independently testable.
 export function createApiClient(config: ClientConfig) {
   return async function api<T>(path: string, schema: z.ZodType<T>, options: RequestOptions = {}): Promise<T> {
@@ -57,8 +78,10 @@ export function createApiClient(config: ClientConfig) {
         signal.throwIfAborted(); assertSession();
         // Rate-limit semantics come from HTTP headers, even when a proxy sends HTML or a stalled body.
         if (response.status === 429) {
+          const admission = path === '/admin/ai/providers/diagnose' ? await diagnosticAdmissionError(response, signal) : null;
+          assertSession(); if (options.signal?.aborted) throw options.signal.reason;
           void response.body?.cancel().catch(() => {});
-          throw new ApiError(429, 'RATE_LIMITED', 'Too many requests. Please wait before trying again.', retryAfter);
+          throw new ApiError(429, admission?.code ?? 'RATE_LIMITED', admission?.message ?? 'Too many requests. Please wait before trying again.', retryAfter);
         }
         let body: unknown;
         let unreadable = false;

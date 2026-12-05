@@ -1,4 +1,9 @@
+import { providerSelectionSchema } from './ai-gateway.js';
 import { z } from 'zod';
+export * from './academic.js';
+export * from './intelligence.js';
+export * from './workflows.js';
+import { academicFindingSchema, recoveryTaskSchema, privatePracticeQuestionSchema } from './workflows.js';
 
 export const roleSchema = z.enum(['student', 'faculty', 'administrator']);
 export type Role = z.infer<typeof roleSchema>;
@@ -25,20 +30,24 @@ export const scopedFields = {
 export const classroomSchema = z.strictObject({
   ...scopedFields, departmentId: idSchema, name: z.string().min(1).max(100),
   facultyIds: z.array(idSchema).max(30), status: z.enum(['active', 'archived']),
+  academicYear: z.string().max(20).optional(), section: z.string().max(30).optional(), revision: z.number().int().nonnegative().optional(),
 });
 export type Classroom = z.infer<typeof classroomSchema>;
 export const enrollmentSchema = z.strictObject({
   ...scopedFields, studentId: idSchema, classroomId: idSchema,
   status: z.enum(['active', 'completed', 'withdrawn']),
+  revision: z.number().int().nonnegative().optional(),
 });
 export const attendanceSchema = z.strictObject({
   ...scopedFields, studentId: idSchema, classroomId: idSchema, subjectId: idSchema,
   date: z.iso.date(), status: z.enum(['present', 'absent', 'excused']), recordedBy: idSchema,
+  sessionId: idSchema.optional(), revision: z.number().int().nonnegative().optional(),
 });
 export const assessmentAttemptSchema = z.strictObject({
   ...scopedFields, studentId: idSchema, classroomId: idSchema, assessmentId: idSchema,
   subjectId: idSchema, score: z.number().min(0), maxScore: z.number().positive(),
   status: z.enum(['submitted', 'graded']), gradedBy: idSchema.nullable(),
+  feedback: z.string().max(1000).optional(), revision: z.number().int().nonnegative().optional(),
 }).refine(v => v.score <= v.maxScore, 'Score exceeds maximum');
 export const digitalTwinSchema = z.strictObject({
   ...scopedFields, studentId: idSchema,
@@ -56,7 +65,7 @@ export const digitalTwinSchema = z.strictObject({
 }).refine(v => v.id === v.studentId, 'Twin ID must match its student').refine(v => v.verified.assessmentsCompleted <= v.verified.assessmentsTotal, 'Completed assessments cannot exceed total');
 export type DigitalTwin = z.infer<typeof digitalTwinSchema>;
 export const dashboardSchema = z.object({
-  mode: z.enum(['emulator', 'production']), aiMode: z.enum(['mock', 'gemini']),
+  mode: z.enum(['emulator', 'production']), aiMode: providerSelectionSchema,
   role: roleSchema, institutionName: z.string().nullable(),
   twin: digitalTwinSchema.nullable(),
   classrooms: z.array(classroomSchema), studentCount: z.number().int().nonnegative(),
@@ -75,6 +84,10 @@ export const agentOutputSchema = z.strictObject({
   summary: z.string().max(2000), evidenceIds: z.array(idSchema).max(50),
   uncertainty: z.enum(['insufficient_data', 'conditional']),
   recommendations: z.array(z.string().max(500)).max(10), requiresHumanApproval: z.literal(true),
+  findings: z.array(academicFindingSchema).max(10).optional(),
+  tasks: z.array(recoveryTaskSchema).max(6).optional(),
+  questions: z.array(privatePracticeQuestionSchema).min(1).max(3).optional(),
+  practiceFeedback: z.strictObject({ score: z.number().min(0).max(100).nullable(), feedback: z.string().min(3).max(2000) }).optional(),
 });
 export type AgentOutput = z.infer<typeof agentOutputSchema>;
 export interface AgentInput {
@@ -96,3 +109,5 @@ export interface ExecutionEvent {
   id: string; runId: string; institutionId: string; agent: AgentName;
   status: ExecutionStatus; at: string; code?: string;
 }
+
+export * from './ai-gateway.js';

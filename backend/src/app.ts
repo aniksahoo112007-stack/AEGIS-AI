@@ -10,13 +10,15 @@ import type { AcademicRepository } from './repositories/academics.js';
 import type { Env } from './config/env.js';
 import { ApiError, errorCode } from './utils/errors.js';
 import { logger } from './utils/logger.js';
+import { commandCenterRoutes } from './routes/command-center.js';
+import type { CommandCenterRepository } from './repositories/command-center.js';
 
-export interface AppDependencies { env: Env; verifyToken: TokenVerifier; users: UserRepository; academics: AcademicRepository; ready?: () => Promise<void> }
+export interface AppDependencies { env: Env; verifyToken: TokenVerifier; users: UserRepository; academics: AcademicRepository; commandCenter?: CommandCenterRepository; ready?: () => Promise<void> }
 // Express 4 does not forward rejected route promises to error middleware.
 function asyncRoute(handler: (req: express.Request, res: express.Response) => Promise<void>): RequestHandler {
   return (req, res, next) => { void Promise.resolve().then(() => handler(req, res)).catch(next); };
 }
-export function createApp({ env, verifyToken, users, academics, ready }: AppDependencies) {
+export function createApp({ env, verifyToken, users, academics, commandCenter, ready }: AppDependencies) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', env.TRUST_PROXY_HOPS);
@@ -51,7 +53,7 @@ export function createApp({ env, verifyToken, users, academics, ready }: AppDepe
   const send = (req: express.Request, res: express.Response, data: unknown) => {
     if (!res.headersSent && !req.requestSignal.aborted) res.json({ success: true, data, requestId: req.requestId });
   };
-  app.get('/health', (req, res) => send(req, res, { status: 'ok', service: 'aegis-api', phase: '01', mode: env.FIREBASE_MODE, aiMode: env.AI_PROVIDER }));
+  app.get('/health', (req, res) => send(req, res, { status: 'ok', service: 'aegis-api', phase: '04', mode: env.FIREBASE_MODE, aiMode: env.AI_PROVIDER }));
   app.get('/ready', asyncRoute(async (req, res) => {
     try { await ready?.(); send(req, res, { status: 'ready' }); }
     catch { throw new ApiError(503, 'DEPENDENCY_UNAVAILABLE', 'A required service is unavailable.'); }
@@ -72,6 +74,7 @@ export function createApp({ env, verifyToken, users, academics, ready }: AppDepe
   app.get('/api/v1/dashboard', asyncRoute(async (req, res) => send(req, res, dashboardSchema.parse(await academics.dashboard(principalOf(req))))));
   // The admin overview has a separate guard in addition to scoped repository checks.
   app.get('/api/v1/admin/overview', requireRole('administrator'), asyncRoute(async (req, res) => send(req, res, dashboardSchema.parse(await academics.dashboard(principalOf(req))))));
+  if (commandCenter) app.use('/api/v1', commandCenterRoutes(commandCenter));
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', 'This endpoint does not exist.')));
   const errors: ErrorRequestHandler = (error: unknown, req, res, _next) => {
     if (res.headersSent) return;

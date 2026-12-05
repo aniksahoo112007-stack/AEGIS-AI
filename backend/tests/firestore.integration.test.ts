@@ -9,7 +9,7 @@ import { FirestoreAcademicRepository } from '../src/repositories/academics.js';
 import type { Principal } from '../src/middleware/auth.js';
 import { createApp } from '../src/app.js';
 import request from 'supertest';
-const env = parseEnv({ ...process.env, NODE_ENV: 'test', FIREBASE_MODE: 'emulator', FIREBASE_PROJECT_ID: 'demo-aegis-ai' });
+const env = parseEnv({ ...process.env, NODE_ENV: 'test', FIREBASE_MODE: 'emulator', FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID ?? 'demo-aegis-ai' });
 if (!env.FIRESTORE_EMULATOR_HOST || !env.FIREBASE_AUTH_EMULATOR_HOST) throw new Error('Integration tests require both emulators.');
 const { db, auth } = firebaseServices(env);
 const prefix = `test-${randomUUID()}`;

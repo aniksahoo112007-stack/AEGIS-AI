@@ -42,6 +42,24 @@ test('429 headers are honored without waiting for a stalled error body', async (
   const f = clientFixture(async () => stalledResponse({ status: 429, headers: { 'Retry-After': '120' } }), 15);
   await assert.rejects(f.client('/profile', schema), error => { assert.ok(error instanceof Error && 'retryAfterMs' in error); assert.equal(error.retryAfterMs, 120000); return true; });
 });
+test('diagnostic admission exposes only allowlisted internal errors and preserves Retry-After', async () => {
+  for (const code of ['AI_DIAGNOSTIC_BUSY', 'AI_DIAGNOSTIC_RATE_LIMIT']) {
+    const f = clientFixture(async () => Response.json({ success: false, error: { code, message: 'AEGIS admission blocked; no upstream request was dispatched.' }, requestId: 'synthetic-request' }, { status: 429, headers: { 'Retry-After': '30' } }));
+    await assert.rejects(f.client('/admin/ai/providers/diagnose', schema, { patch: {} }), { status: 429, code, message: 'AEGIS admission blocked; no upstream request was dispatched.', retryAfterMs: 30000 });
+    assert.equal(f.calls, 1); assert.equal(f.signouts, 0);
+  }
+});
+test('a stalled diagnostic JSON 429 keeps rate-limit semantics within the original request deadline', async () => {
+  const f = clientFixture(async () => stalledResponse({ status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '120' } }), 15);
+  await assert.rejects(f.client('/admin/ai/providers/diagnose', schema, { patch: {} }), { status: 429, code: 'RATE_LIMITED', retryAfterMs: 120000 });
+  assert.equal(f.calls, 1);
+});
+test('unrecognized or oversized diagnostic 429 details retain the safe generic fallback', async () => {
+  for (const error of [{ code: 'UNRECOGNIZED', message: 'Do not display this.' }, { code: 'AI_DIAGNOSTIC_BUSY', message: 'x'.repeat(9000) }]) {
+    const f = clientFixture(async () => Response.json({ success: false, error, requestId: 'synthetic-request' }, { status: 429 }));
+    await assert.rejects(f.client('/admin/ai/providers/diagnose', schema, { patch: {} }), { code: 'RATE_LIMITED', message: 'Too many requests. Please wait before trying again.' });
+  }
+});
 test('persistent 401 refreshes once and signs out once', async () => {
   const f = clientFixture(async () => unauthorized());
   await assert.rejects(f.client('/profile', schema), { code: 'AUTH_INVALID' });

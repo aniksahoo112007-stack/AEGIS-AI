@@ -1,3 +1,11 @@
+## Phase 04.1 manual provider setup - 4 December 2026
+
+Existing Gemini .env/key/configuration are preserved; no live inference or authenticated listing was performed in this increment. DNS resolved; key-free HTTPS timed out from the executor, leaving the original Gemini failure unresolved. Model identifiers occur in official documentation but account eligibility is unverified. Use PROVIDER_CONFIGURATION.md for server-side keys, capability/free-tier/privacy approvals and optional adapters. No billing, promotional credits, paid provider, deployment or cloud resources were enabled.
+
+## Phase 04 provider configuration - 4 December 2026
+
+No public deployment, paid resource or cloud service was provisioned. Local AI_PROVIDER remains mock; GEMINI_API_KEY and explicit model must be configured by the user before live Gemini testing. See GEMINI_SETUP.md for server-only configuration and safe validation. Configuration and aggregate operational metadata never prove live provider availability. Existing production ADC/Firebase protections are preserved. Production workflow admission defaults off until explicitly enabled and requires shared gateway rate limiting plus operational acceptance.
+
 # Local emulators and future Google Cloud setup
 
 ## Local development, no billing
@@ -89,3 +97,11 @@ The script requires an active verified Firebase account and active institution, 
 Create an API key in Google AI Studio for the approved account/project if real AI testing is authorized. Read the current model availability for that key using the official model list; select primary/fallback ids with structured-output support. Put the key and model only in backend configuration and set `AI_PROVIDER=gemini`. Phase 01 does not expose a user-facing AI generation endpoint, so navigation will not run the provider. Quota failures produce explicit errors, not mock substitutions. A paid key is not required for mock development, and no live Gemini call was made in this implementation session.
 
 Official references consulted: [Firebase ID token verification](https://firebase.google.com/docs/auth/admin/verify-id-tokens), [custom claims](https://firebase.google.com/docs/auth/admin/custom-claims), [emulator configuration](https://firebase.google.com/docs/emulator-suite/install_and_configure), [Firestore emulator](https://firebase.google.com/docs/emulator-suite/connect_firestore), [Auth emulator](https://firebase.google.com/docs/emulator-suite/connect_auth), [Gemini generateContent REST](https://ai.google.dev/api/generate-content), [structured output](https://ai.google.dev/gemini-api/docs/structured-output), [Vite requirements](https://vite.dev/guide/), [TanStack retries](https://tanstack.com/query/latest/docs/framework/react/guides/query-retries).
+
+## Phase 03 local verification
+
+Continue using the existing Firebase emulators and existing installed dependencies. Do not run the original seed to recover this increment. New Phase 03 fixtures have a separate create-missing script. The source engine is deterministic and requires no Gemini call or paid Google Cloud service.
+
+The installed google-gax universe check can attempt metadata/ADC discovery even for an emulator channel. Emulator initialization now explicitly configures `universeDomain: googleapis.com`; production credential initialization remains unchanged. This removes that unnecessary credential-discovery path, rather than granting metadata access.
+
+When emulators already run, use the PowerShell environment variables and `npm run test:integration:running` shown in IMPLEMENTATION_REPORT.md. The ordinary `test:integration` launcher would attempt to start another emulator instance, so it was not run on occupied ports. Source indexes are additive and have not been deployed to production. No public deployment, paid service provisioning or Phase 04 work occurred.

@@ -4,11 +4,14 @@ import { createApp } from './app.js';
 import { FirestoreUserRepository } from './repositories/users.js';
 import { FirestoreAcademicRepository } from './repositories/academics.js';
 import { logger } from './utils/logger.js';
+import { FirestoreAcademicStore } from './repositories/academic-store.js';
+import { CommandCenterRepository } from './repositories/command-center.js';
 
 const env = parseEnv(process.env);
 const { auth, db } = firebaseServices(env);
 const app = createApp({ env, verifyToken: token => auth.verifyIdToken(token, true),
   users: new FirestoreUserRepository(db, env.FIREBASE_MODE === 'emulator'), academics: new FirestoreAcademicRepository(db, env),
+  commandCenter: new CommandCenterRepository(new FirestoreAcademicStore(db), env),
   ready: async () => { await db.collection('systemSettings').doc('health').get(); },
 });
 const server = app.listen(env.PORT, env.FIREBASE_MODE === 'emulator' ? '127.0.0.1' : '0.0.0.0', () => {

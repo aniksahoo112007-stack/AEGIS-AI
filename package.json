@@ -15,8 +15,11 @@
     "lint": "eslint . --max-warnings 0",
     "test": "npm run build -w @aegis/shared && npm run test -w @aegis/backend && npm run test -w @aegis/frontend",
     "emulators": "firebase emulators:start --project demo-aegis-ai --only auth,firestore",
-    "test:integration": "npm run build -w @aegis/shared && firebase emulators:exec --project demo-aegis-ai --only auth,firestore \"npm run test:integration -w @aegis/backend\"",
+    "test:integration": "npm run build -w @aegis/shared && node scripts/verify-integration.mjs",
+    "test:integration:providers": "npm run build -w @aegis/shared && node scripts/verify-provider-integration.mjs",
+    "test:integration:running": "npm run build -w @aegis/shared && npm run test:integration -w @aegis/backend",
     "seed": "npm run seed -w @aegis/backend",
+    "seed:phase03": "npm run build -w @aegis/shared && tsx --env-file-if-exists=backend/.env scripts/seed-phase03.ts",
     "provision": "npm run provision -w @aegis/backend --",
     "check": "npm run typecheck && npm run lint && npm test && npm run build"
   }
