@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { academicOverviewSchema, attendanceMetrics, type AcademicOverview } from './academic.js';
+import { forecastRiskSchema } from './predictive.js';
 
 export const INTELLIGENCE_ENGINE_VERSION = '3.0.1';
 const percentage = z.number().min(0).max(100);
@@ -65,11 +66,13 @@ export const institutionalIntelligenceSchema = z.object({
   currentPolicyVersion: z.number(), latestSavedAt: z.string().nullable(), limited: z.boolean(),
   categories: z.array(z.object({ category: intelligenceSnapshotSchema.shape.category, count: z.number().nullable() })),
   limitations: z.array(z.string()),
+  forecastCoverage: z.object({ attendanceEvidence: z.number().nullable(), assessmentEvidence: z.number().nullable(), incompleteWindows: z.number().nullable(), missingTimestamps: z.number().nullable(), reconciliation: z.literal('not_performed') }).optional(),
+  forecastPolicy: z.object({ name: z.string(), configured: z.boolean(), attendanceRequirement: percentage.nullable(), attendanceWarning: percentage, lowPerformance: percentage }).optional(),
 });
 export const facultyClassIntelligenceSchema = z.object({
   measuredAt: z.string(), classroomId: z.string(), limited: z.boolean(), pendingGrades: z.number(),
   subjects: z.array(z.object({ id: z.string(), name: z.string(), attendance: z.number().nullable(), performance: z.number().nullable(), graded: z.number() })),
-  students: z.array(z.object({ id: z.string(), displayName: z.string(), attendance: z.number().nullable(), performance: z.number().nullable(), category: intelligenceSnapshotSchema.shape.category, evidenceComplete: z.boolean(), signals: z.array(z.object({ type: signalSchema.shape.type, subjectId: z.string() })) })),
+  students: z.array(z.object({ id: z.string(), displayName: z.string(), attendance: z.number().nullable(), performance: z.number().nullable(), category: intelligenceSnapshotSchema.shape.category, evidenceComplete: z.boolean(), signals: z.array(z.object({ type: signalSchema.shape.type, subjectId: z.string() })), forecast: z.array(forecastRiskSchema).optional() })),
   limitations: z.array(z.string()),
 });
 

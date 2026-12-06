@@ -1,3 +1,4 @@
+import { refreshAcademicData } from '../lib/academic-cache';
 import { useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { marksWriteSchema, writeResultSchema, type facultyAssessmentsSchema, type rosterSchema } from '@aegis/shared';
@@ -11,7 +12,7 @@ export default function BatchGrading({ assessment, roster, results, disabled }: 
   const { user } = useAuth(), client = useQueryClient(), notify = useToast();
   const [drafts, setDrafts] = useState<Record<string, { score: string; feedback: string }>>({}), [reason, setReason] = useState(''), [validation, setValidation] = useState(''), [command, setCommand] = useState<z.infer<typeof marksWriteSchema> | null>(null);
   const mutation = useMutation({ mutationFn: (input: z.infer<typeof marksWriteSchema>) => api('/faculty/assessment-results', writeResultSchema, { patch: input }), onSuccess: async () => {
-    await Promise.all([client.invalidateQueries({ queryKey: ['faculty', user?.uid, 'assessments', assessment.classroomId] }), client.invalidateQueries({ queryKey: ['faculty', user?.uid, 'intelligence', assessment.classroomId] }), client.invalidateQueries({ queryKey: ['intelligence', user?.uid, assessment.classroomId] })]);
+    await refreshAcademicData(client, user?.uid);
     setDrafts({}); setReason(''); setCommand(null); notify('Official marks saved.');
   }, onError: () => setCommand(null) });
   function update(studentId: string, field: 'score' | 'feedback', value: string) {

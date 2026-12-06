@@ -1,0 +1,12 @@
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { writeResultSchema } from '@aegis/shared';
+import { ReferencePicker } from '../pages/InstitutionManagement';
+import { useAuth } from '../providers/AuthProvider';
+import { api } from '../services/api';
+import { refreshAcademicData } from '../lib/academic-cache';
+export default function SubjectOffering({ id, name, revision }: { id: string; name: string; revision: number }) {
+  const { user } = useAuth(), cache = useQueryClient(), [open, setOpen] = useState(false), [departmentId, setDepartment] = useState(''), [classroomId, setRoom] = useState('');
+  const mutation = useMutation({ mutationFn: (input: { operationId: string; classroomId: string; expectedRevision: number }) => api(`/admin/subjects/${encodeURIComponent(id)}/offerings`, writeResultSchema, { patch: input }), onSuccess: async () => { await refreshAcademicData(cache, user?.uid); } });
+  return <div><button type="button" className="text-link" onClick={() => setOpen(value => !value)}>Add classroom offering</button>{open && <section aria-label={`Add offering for ${name}`}><h3>{name}</h3><p>Reuse this subject definition. The new classroom starts with no teachers or academic records; assignments and all evidence remain separate.</p><ReferencePicker label="Offering department filter" kind="departments" value={departmentId ? [departmentId] : []} disabled={mutation.isPending} change={ids => { setDepartment(ids[0] ?? ''); setRoom(''); mutation.reset(); }}/><ReferencePicker label="Offering classroom" kind="classrooms" departmentId={departmentId || undefined} value={classroomId ? [classroomId] : []} disabled={mutation.isPending} change={ids => { setRoom(ids[0] ?? ''); mutation.reset(); }}/><button type="button" className="button secondary" disabled={!classroomId || mutation.isPending || mutation.isError} onClick={() => mutation.mutate({ operationId: crypto.randomUUID(), classroomId, expectedRevision: revision })}>Add classroom offering</button>{mutation.error && <p role="alert">{mutation.error.message}<button type="button" onClick={() => { if (mutation.variables) mutation.mutate(mutation.variables); }}>Retry same offering</button></p>}{mutation.isSuccess && <p role="status">Offering saved. Select its classroom to manage teachers and records independently.</p>}<button type="button" className="text-link" disabled={mutation.isPending} onClick={() => { setOpen(false); mutation.reset(); }}>Cancel</button></section>}</div>;
+}

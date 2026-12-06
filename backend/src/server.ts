@@ -6,12 +6,23 @@ import { FirestoreAcademicRepository } from './repositories/academics.js';
 import { logger } from './utils/logger.js';
 import { FirestoreAcademicStore } from './repositories/academic-store.js';
 import { CommandCenterRepository } from './repositories/command-center.js';
+import { firebaseAccountIdentity } from './services/account-identity.js';
+import { firebaseCredentials } from './services/firebase-credentials.js';
+import { AccountSecurityRepository } from './repositories/account-security.js';
+import { AccountManagementRepository } from './repositories/account-management.js';
+import { AccountEmailRepository } from './repositories/account-email.js';
+import { brevoTransport, firebaseEmailActions } from './services/account-email.js';
 
 const env = parseEnv(process.env);
-const { auth, db } = firebaseServices(env);
+const { auth, db, verifyCredentials } = firebaseServices(env);
+await verifyCredentials();
+const store = new FirestoreAcademicStore(db), commandCenter = new CommandCenterRepository(store, env);
+const identity = firebaseAccountIdentity(auth);
 const app = createApp({ env, verifyToken: token => auth.verifyIdToken(token, true),
   users: new FirestoreUserRepository(db, env.FIREBASE_MODE === 'emulator'), academics: new FirestoreAcademicRepository(db, env),
-  commandCenter: new CommandCenterRepository(new FirestoreAcademicStore(db), env),
+  commandCenter, provisioning: commandCenter.provisioning(identity), accountManagement: new AccountManagementRepository(store, identity, env.ACCOUNT_PASSWORD_MIN_LENGTH),
+  accountSecurity: new AccountSecurityRepository(store, firebaseCredentials(env, auth), env.ACCOUNT_PASSWORD_MIN_LENGTH),
+  accountEmail: new AccountEmailRepository(store, env, firebaseEmailActions(env, auth), brevoTransport(env)),
   ready: async () => { await db.collection('systemSettings').doc('health').get(); },
 });
 const server = app.listen(env.PORT, env.FIREBASE_MODE === 'emulator' ? '127.0.0.1' : '0.0.0.0', () => {

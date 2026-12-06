@@ -25,15 +25,21 @@ export function authenticate(verify: TokenVerifier, users: UserRepository): Requ
       const profile = await users.ensure(token);
       if (profile.id !== token.uid) throw new ApiError(403, 'SCOPE_MISMATCH', 'This profile is unavailable.');
       if (profile.status !== 'active') throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'Account access is suspended.');
+      if (profile.sessionAfter && (!Number.isFinite(token.auth_time) || !Number.isFinite(token.iat) || token.auth_time < profile.sessionAfter || token.iat < profile.sessionAfter)) throw new ApiError(401, 'AUTH_FRESH_SIGN_IN', 'Sign out, then sign in again to complete the security update.');
       const claimRole = roleSchema.safeParse(token.role ?? 'student');
       if (!claimRole.success || claimRole.data !== profile.role || (token.institutionId ?? null) !== profile.institutionId) {
         throw new ApiError(401, 'CLAIMS_STALE', 'Your access changed. Refresh your session.');
       }
       req.principal = { uid: token.uid, role: profile.role, institutionId: profile.institutionId, emailVerified: token.email_verified === true, profile };
+      req.authEvidence = { idToken: match[1], authTime: token.auth_time, issuedAt: token.iat, provider: token.firebase.sign_in_provider };
       next();
     } catch (error) { next(error); }
   };
 }
+export const enforceAccountSetup: RequestHandler = (req, _res, next) => {
+  if (req.principal?.profile.passwordChangeRequired && !['/auth/me','/auth/password-policy','/auth/account-setup','/auth/account-setup/change','/auth/account-setup/complete'].includes(req.path)) return next(new ApiError(403, 'PASSWORD_CHANGE_REQUIRED', 'Choose your personal password before using the workspace.'));
+  next();
+};
 export function requireRole(...roles: Role[]): RequestHandler {
   return (req, _res, next) => {
     if (!req.principal) return next(new ApiError(401, 'AUTH_REQUIRED', 'Please sign in.'));

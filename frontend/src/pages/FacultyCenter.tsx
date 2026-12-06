@@ -1,3 +1,4 @@
+import { refreshAcademicData } from '../lib/academic-cache';
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { attendanceWriteSchema, classroomDirectorySchema, rosterSchema, sessionPageSchema, writeResultSchema, type AttendanceWrite } from '@aegis/shared';
@@ -30,9 +31,7 @@ export function AttendanceRegister({ classroomId, initialTab = 'attendance' }: {
   const history = useQuery({ queryKey: ['faculty', user?.uid, 'sessions', classroomId, after], queryFn: ({ signal }) => api(`/faculty/classrooms/${classroomId}/attendance?limit=20${after ? `&after=${after}` : ''}`, sessionPageSchema, { signal }) });
   const mutation = useMutation({ mutationFn: (input: AttendanceWrite) => api('/faculty/attendance/sessions', writeResultSchema, { patch: input }), onError: () => setConfirmation(null), onSuccess: async () => {
     setConfirmation(null); setRevision(undefined); setStatuses({}); setReason('');
-    await cache.invalidateQueries({ queryKey: ['faculty', user?.uid, 'sessions', classroomId] });
-    await cache.invalidateQueries({ queryKey: ['faculty', user?.uid, 'intelligence', classroomId] });
-    await cache.invalidateQueries({ queryKey: ['intelligence', user?.uid, classroomId] });
+    await refreshAcademicData(cache, user?.uid);
   } });
   if (roster.isPending) return <Loading text="Reading the authorized class roster."/>;
   if (!roster.data || isAccessDenied(roster.error)) return <ErrorState error={roster.error ?? new Error('Roster unavailable')} retry={() => { void roster.refetch(); }}/>;

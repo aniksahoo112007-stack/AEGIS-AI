@@ -8,6 +8,7 @@ export interface AcademicReader {
   query(input: StoreQuery): Promise<StoredRecord[]>;
 }
 export interface AcademicTransaction extends AcademicReader {
+  delete(path: string): void;
   create(path: string, data: Record<string, unknown>): void;
   set(path: string, data: Record<string, unknown>): void;
 }
@@ -54,6 +55,7 @@ export class FirestoreAcademicStore implements AcademicStore {
   transaction<T>(work: (transaction: AcademicTransaction) => Promise<T>) {
     return this.db.runTransaction(transaction => work({
       ...this.reader(transaction),
+      delete: path => { transaction.delete(this.db.doc(path)); },
       create: (path, data) => { transaction.create(this.db.doc(path), data); },
       set: (path, data) => { transaction.set(this.db.doc(path), data); },
     }));

@@ -34,6 +34,8 @@ describe('connected academic frontend', () => {
   it('retains loaded goals during refresh errors instead of showing an empty state', async () => {
     const user = userEvent.setup(), client = createQueryClient(), data = overview();
     data.goals = [{ ...base, id: 'goal', studentId: 'student', revision: 0, title: 'Existing study target', kind: 'study', target: 4, progress: 1, targetDate: null, subjectId: null, status: 'active' }];
+    // Isolate the explicit refresh; production academic queries also revalidate on mount.
+    client.setQueryDefaults(['academics', 'student'], { refetchOnMount: false });
     client.setQueryData(['academics', 'student'], data); mocks.api.mockRejectedValue(new Error('Temporary service outage'));
     mount(<StudentCenter view="goals"/>, client); await user.click(screen.getByRole('button', { name: 'Refresh records' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Previously loaded records are still displayed');
@@ -42,6 +44,8 @@ describe('connected academic frontend', () => {
   it('hides previously loaded academic data when access is revoked', async () => {
     const user = userEvent.setup(), client = createQueryClient(), data = overview();
     data.goals = [{ ...base, id: 'private-goal', studentId: 'student', revision: 0, title: 'Previously authorized private goal', kind: 'study', target: 4, progress: 1, targetDate: null, subjectId: null, status: 'active' }];
+    // Isolate the explicit refresh; production academic queries also revalidate on mount.
+    client.setQueryDefaults(['academics', 'student'], { refetchOnMount: false });
     client.setQueryData(['academics', 'student'], data); mocks.api.mockRejectedValue(new ApiError(403, 'ACADEMIC_SCOPE_DENIED', 'Access is no longer available.'));
     mount(<StudentCenter view="goals"/>, client); expect(screen.getByText('Previously authorized private goal')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Refresh records' }));

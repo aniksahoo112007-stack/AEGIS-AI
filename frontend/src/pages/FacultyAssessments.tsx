@@ -1,3 +1,4 @@
+import { refreshAcademicData } from '../lib/academic-cache';
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { assessmentWriteSchema, facultyAssessmentsSchema, marksWriteSchema, writeResultSchema, type rosterSchema } from '@aegis/shared';
@@ -14,7 +15,7 @@ export default function FacultyAssessments({ classroomId, roster }: { classroomI
   const query = useQuery({ queryKey: ['faculty', user?.uid, 'assessments', classroomId], queryFn: ({ signal }) => api(`/faculty/classrooms/${classroomId}/assessments`, facultyAssessmentsSchema, { signal }) });
   const [title, setTitle] = useState(''), [subjectId, setSubject] = useState(''), [due, setDue] = useState(''), [maximum, setMaximum] = useState('100'), [editing, setEditing] = useState<Assessment | null>(null);
   const [selected, setSelected] = useState(''), [studentId, setStudent] = useState(''), [score, setScore] = useState(''), [feedback, setFeedback] = useState(''), [reason, setReason] = useState(''), [validation, setValidation] = useState('');
-  const refresh = () => Promise.all([cache.invalidateQueries({ queryKey: ['faculty', user?.uid, 'assessments', classroomId] }), cache.invalidateQueries({ queryKey: ['faculty', user?.uid, 'intelligence', classroomId] }), cache.invalidateQueries({ queryKey: ['intelligence', user?.uid, classroomId] })]);
+  const refresh = () => refreshAcademicData(cache, user?.uid);
   const author = useMutation({ mutationFn: (input: { id: string; body: z.infer<typeof assessmentWriteSchema> }) => api(`/faculty/assessments/${input.id}`, writeResultSchema, { patch: input.body }), onSuccess: async () => { setEditing(null); setTitle(''); await refresh(); } });
   const grading = useMutation({ mutationFn: (input: z.infer<typeof marksWriteSchema>) => api('/faculty/assessment-results', writeResultSchema, { patch: input }), onSuccess: async () => { setScore(''); setFeedback(''); setReason(''); await refresh(); } });
   function create(event: FormEvent) {

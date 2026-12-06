@@ -20,7 +20,7 @@ await db.runTransaction(async tx => {
   const previous = snap.exists ? userSchema.parse(snap.data()) : null;
   const profile = userSchema.parse({
     id: args.uid, email: account.email ?? null, displayName: account.displayName?.slice(0, 80) || 'AEGIS member',
-    academicGoal: '', theme: 'dark', createdAt: now, synthetic: env.FIREBASE_MODE === 'emulator', ...previous,
+    academicGoal: '', theme: 'light', createdAt: now, synthetic: env.FIREBASE_MODE === 'emulator', ...previous,
     role: args.role, institutionId: args.institution, status: 'active', updatedAt: now,
   });
   tx.set(ref, profile);

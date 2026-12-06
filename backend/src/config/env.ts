@@ -10,6 +10,11 @@ const envSchema = z.object({
   FIREBASE_MODE: z.enum(['emulator', 'production']).default('emulator'),
   FIREBASE_PROJECT_ID: z.string().regex(/^[a-z][a-z0-9-]{4,62}$/).default('demo-aegis-ai'),
   FIREBASE_AUTH_EMULATOR_HOST: localHost.optional(), FIRESTORE_EMULATOR_HOST: localHost.optional(),
+  FIREBASE_CLOUD_APPROVED: flag(false), FIREBASE_CREDENTIAL_PROJECT_ID: z.string().optional(), FIREBASE_WEB_API_KEY: z.string().optional(),
+  EMAIL_ENABLED: flag(false), EMAIL_LIVE_APPROVED: flag(false), EMAIL_APPROVED_RECIPIENTS: csv,
+  BREVO_API_KEY: z.string().optional(), BREVO_SENDER_EMAIL: z.email().optional(), BREVO_SENDER_NAME: z.string().min(2).max(80).default('AEGIS AI'),
+  APP_BASE_URL: z.url().optional(),
+  ACCOUNT_PASSWORD_MIN_LENGTH: z.coerce.number().int().min(12).max(128).default(12),
   CORS_ORIGINS: z.string().default('http://localhost:5173,http://127.0.0.1:5173'),
   AI_PROVIDER: providerSelectionSchema.default('mock'),
   AI_PROVIDER_ORDER: z.string().default('groq,cloudflare,gemini,openrouter,local'),
@@ -48,6 +53,9 @@ const envSchema = z.object({
   } else if (v.FIREBASE_AUTH_EMULATOR_HOST || v.FIRESTORE_EMULATOR_HOST || v.FIREBASE_PROJECT_ID.startsWith('demo-')) {
     issue('Production Firebase cannot use emulator hosts or demo projects');
   }
+  if (v.FIREBASE_MODE === 'production' && (!v.FIREBASE_CLOUD_APPROVED || v.FIREBASE_CREDENTIAL_PROJECT_ID !== v.FIREBASE_PROJECT_ID || !v.FIREBASE_WEB_API_KEY?.trim())) issue('Cloud Firebase requires explicit approval, matching credential project declaration and its Web API key');
+  if (v.APP_BASE_URL) { try { const url = new URL(v.APP_BASE_URL); if (url.origin !== v.APP_BASE_URL || url.username || url.password || (url.protocol !== 'https:' && !(v.FIREBASE_MODE === 'emulator' && ['localhost','127.0.0.1'].includes(url.hostname) && url.protocol === 'http:'))) issue('APP_BASE_URL requires an approved exact HTTPS origin, or local emulator loopback origin'); } catch { issue('APP_BASE_URL must be an approved valid origin.'); } }
+  if (v.EMAIL_ENABLED && (v.FIREBASE_MODE !== 'production' || !v.EMAIL_LIVE_APPROVED || !v.BREVO_API_KEY?.trim() || !v.BREVO_SENDER_EMAIL || !v.APP_BASE_URL || !v.EMAIL_APPROVED_RECIPIENTS.trim())) issue('Live email requires approved cloud configuration, sender/key, app origin and explicit approved recipients');
   const origins = v.CORS_ORIGINS.split(',').map(x => x.trim());
   for (const origin of origins) {
     try {

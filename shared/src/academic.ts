@@ -12,7 +12,7 @@ export const pageQuerySchema = z.strictObject({
 export type PageQuery = z.infer<typeof pageQuerySchema>;
 export const subjectRecordSchema = z.strictObject({
   ...meta, name: z.string().min(1).max(100), code: z.string().max(30), classroomId: id,
-  facultyIds: z.array(id).max(30), status: z.enum(['active', 'archived']),
+  definitionId: id.optional(), facultyIds: z.array(id).max(30), status: z.enum(['active', 'archived']),
   departmentId: id.optional(), revision: z.number().int().nonnegative().optional(),
 });
 export const academicAttendanceSchema = z.strictObject({
@@ -132,18 +132,27 @@ export const facultyAssessmentsSchema = z.object({ assessments: z.array(assessme
 const configurationState = z.enum(['active', 'archived']);
 const codeSchema = z.string().trim().min(2).max(30).regex(/^[a-zA-Z0-9_-]+$/).transform(value => value.toUpperCase());
 export const departmentInputSchema = z.strictObject({ name: z.string().trim().min(2).max(100), code: codeSchema, status: configurationState });
-export const classroomInputSchema = z.strictObject({ name: z.string().trim().min(2).max(100), departmentId: id, academicYear: z.string().trim().min(2).max(20), section: z.string().trim().min(1).max(30), facultyIds: z.array(id).max(30), status: configurationState });
-export const subjectInputSchema = z.strictObject({ name: z.string().trim().min(2).max(100), code: codeSchema, classroomId: id, departmentId: id, facultyIds: z.array(id).min(1).max(30), status: configurationState });
+export const institutionSettingsSchema = z.object({ id, name: z.string(), status: z.literal('active'), revision: z.number().int().nonnegative() });
+export const institutionSettingsWriteSchema = z.strictObject({ operationId: z.uuid(), expectedRevision: z.number().int().nonnegative(), name: z.string().trim().min(2).max(100) });
+export const classroomInputSchema = z.strictObject({ name: z.string().trim().min(2).max(100), departmentId: id, academicYear: z.string().trim().min(2).max(20), semester: z.string().trim().max(30).optional(), section: z.string().trim().min(1).max(30), facultyIds: z.array(id).max(30), status: configurationState });
+export const subjectInputSchema = z.strictObject({ name: z.string().trim().min(2).max(100), code: codeSchema, classroomId: id, departmentId: id, facultyIds: z.array(id).max(30), status: configurationState });
 export const departmentWriteSchema = z.strictObject({ ...mutationContextSchema.shape, value: departmentInputSchema });
 export const classroomWriteSchema = z.strictObject({ ...mutationContextSchema.shape, value: classroomInputSchema });
 export const subjectWriteSchema = z.strictObject({ ...mutationContextSchema.shape, value: subjectInputSchema });
 export const enrollmentWriteSchema = z.strictObject({ ...mutationContextSchema.shape, classroomId: id, studentId: id, status: z.enum(['active', 'completed', 'withdrawn']) });
-export const configurationPageSchema = z.object({ items: z.array(z.object({ ...meta, name: z.string(), status: configurationState, revision: z.number().int().nonnegative().default(0), code: z.string().optional(), departmentId: id.optional(), classroomId: id.optional(), facultyIds: z.array(id).optional(), academicYear: z.string().optional(), section: z.string().optional() })), nextCursor: id.nullable() });
-export const userDirectoryQuerySchema = pageQuerySchema.extend({ role: z.enum(['student', 'faculty', 'administrator']).optional(), status: z.enum(['active', 'suspended']).optional() });
-export const userDirectorySchema = z.object({ items: z.array(z.object({ id, displayName: z.string(), role: z.enum(['student', 'faculty', 'administrator']), status: z.enum(['active', 'suspended']) })), nextCursor: id.nullable() });
-export const enrollmentPageSchema = z.object({ items: z.array(z.object({ id, studentId: id, classroomId: id, status: z.enum(['active', 'completed', 'withdrawn']), revision: z.number().int().nonnegative().default(0) })), nextCursor: id.nullable() });
+export const configurationPageSchema = z.object({ items: z.array(z.object({ ...meta, name: z.string(), status: configurationState, revision: z.number().int().nonnegative().default(0), departmentName: z.string().optional(), classroomName: z.string().optional(), teacherNames: z.array(z.string()).optional(), definitionId: id.optional(), code: z.string().optional(), departmentId: id.optional(), classroomId: id.optional(), facultyIds: z.array(id).optional(), academicYear: z.string().optional(), semester: z.string().optional(), section: z.string().optional() })), nextCursor: id.nullable() });
+export const userDirectoryQuerySchema = pageQuerySchema.extend({ role: z.enum(['student', 'faculty', 'administrator']).optional(), status: z.enum(['active', 'suspended']).optional(), departmentId: id.optional(), classroomId: id.optional() });
+export const userDirectorySchema = z.object({ items: z.array(z.object({ id, displayName: z.string(), role: z.enum(['student', 'faculty', 'administrator']), status: z.enum(['active', 'suspended']), email: z.email().nullable().optional(), institutionIdentifier: z.string().optional(), departmentId: id.optional(), departmentName: z.string().optional(), classroomNames: z.array(z.string()).optional(), teachingAssignments: z.array(z.string()).optional(), relationshipsLimited: z.boolean().optional(), onboarding: z.enum(['setup_required', 'ready']).optional(), passwordChangeRequired: z.boolean().optional() })), nextCursor: id.nullable() });
+export const enrollmentPageSchema = z.object({ items: z.array(z.object({ id, studentId: id, studentName: z.string().optional(), classroomId: id, status: z.enum(['active', 'completed', 'withdrawn']), revision: z.number().int().nonnegative().default(0) })), nextCursor: id.nullable() });
 export const supportNoteInputSchema = z.strictObject({ classroomId: id, subjectId: id, studentId: id, observation: z.string().trim().min(5).max(1000), recommendedAction: z.string().trim().min(3).max(1000), followUpDate: date.nullable(), status: z.enum(['open', 'follow_up', 'resolved']) });
 export const supportNoteWriteSchema = z.strictObject({ ...mutationContextSchema.shape, value: supportNoteInputSchema });
 export const supportNoteSchema = z.object({ ...meta, ...supportNoteInputSchema.shape, facultyId: id, visibility: z.literal('author_private'), revision: z.number().int().nonnegative() });
 export const supportNotesPageSchema = z.object({ items: z.array(supportNoteSchema), nextCursor: id.nullable() });
 export const facultyStudentSchema = z.object({ student: z.object({ id, displayName: z.string() }), subjects: z.array(subjectRecordSchema), attendance: attendanceStatsSchema, attendanceRecords: z.array(academicAttendanceSchema), results: z.array(resultRecordSchema), limited: z.boolean(), observations: z.array(z.string()) });
+
+export const administrativeDirectoryQuerySchema = pageQuerySchema.extend({ departmentId: id.optional(), classroomId: id.optional(), status: configurationState.optional() });
+export const teachingAssignmentSchema = z.strictObject({ operationId: z.uuid(), classroomId: id, subjectId: id, facultyId: id, assigned: z.boolean(), expectedClassroomRevision: z.number().int().nonnegative(), expectedSubjectRevision: z.number().int().nonnegative() });
+
+export const offeringWriteSchema = z.strictObject({ operationId: z.uuid(), classroomId: id, expectedRevision: z.number().int().nonnegative() });
+export const adminDeleteSchema = z.strictObject({ operationId: z.uuid(), expectedRevision: z.number().int().nonnegative(), confirmation: z.string().min(1).max(254) });
+export const adminDeleteResultSchema = z.object({ id, state: z.literal('deleted'), replayed: z.boolean() });

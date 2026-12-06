@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, sendPasswordResetEmail, sendEmailVerification, updateProfile } from 'firebase/auth';
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, updateProfile } from 'firebase/auth';
 import { z } from 'zod';
 import { useQueryClient } from '@tanstack/react-query';
 import { userSchema } from '@aegis/shared';
@@ -10,11 +10,14 @@ import { ConceptScene } from '../components/ConceptScene';
 import { useAuth } from '../providers/AuthProvider';
 import { demoMode, requireAuth, authSetupError } from '../lib/firebase';
 import { api } from '../services/api';
+import { requestAccountRecovery } from '../services/account-recovery';
+import { ApiError } from '../services/api-client';
 
 type Mode = 'login' | 'register' | 'reset';
 function friendly(error: unknown): string {
   const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : '';
   const errors: Record<string, string> = { 'auth/invalid-credential': 'The email or password is incorrect.', 'auth/email-already-in-use': 'An account with this email already exists. Try signing in.', 'auth/too-many-requests': 'Too many attempts. Please wait before trying again.', 'auth/network-request-failed': 'Cannot reach authentication. Check your connection and emulator services.', 'auth/popup-closed-by-user': 'The sign-in window was closed. You can try again.', 'auth/weak-password': 'Choose a stronger password of at least 12 characters.', 'auth/operation-not-allowed': 'This sign-in provider has not been enabled by the project administrator.' };
+  if (error instanceof ApiError) return error.message;
   return errors[code] ?? (authSetupError || 'Unable to complete this request. Please try again.');
 }
 export default function AuthPage({ mode }: { mode: Mode }) {
@@ -30,17 +33,17 @@ export default function AuthPage({ mode }: { mode: Mode }) {
     if (!parsed.success) { setError(mode === 'register' ? 'Use a valid email, a name of 2–80 characters, and a password of at least 12 characters.' : 'Enter a valid email address.'); return; }
     setBusy(true); let registered = false;
     try {
-      const auth = await requireAuth();
-      if (mode === 'reset') { await sendPasswordResetEmail(auth, parsed.data.email); setNotice('If an account exists for this email, a reset link has been requested. In emulator mode, check the emulator terminal.'); }
-      else if (mode === 'register') {
+      if (mode === 'reset') { const result = await requestAccountRecovery(parsed.data.email); setNotice(result.message); }
+      else { const auth = await requireAuth();
+      if (mode === 'register') {
         const result = await createUserWithEmailAndPassword(auth, parsed.data.email, password);
         registered = true; setAccountCreated(true);
         await updateProfile(result.user, { displayName: parsed.data.name });
-        try { await sendEmailVerification(result.user); } catch { /* The dashboard exposes a manual verification retry without repeating registration. */ }
         await api('/profile', userSchema, { patch: { displayName: parsed.data.name } });
         await client.invalidateQueries({ queryKey: ['me', result.user.uid] });
         navigate('/app', { replace: true });
       } else { await signInWithEmailAndPassword(auth, parsed.data.email, password); navigate('/app', { replace: true }); }
+      }
     } catch (e) {
       const code = typeof e === 'object' && e !== null && 'code' in e ? String(e.code) : '';
       if (mode === 'reset' && code === 'auth/user-not-found') setNotice('If an account exists for this email, a reset link has been requested.');
@@ -52,7 +55,7 @@ export default function AuthPage({ mode }: { mode: Mode }) {
     try { const auth = await requireAuth(); await signInWithPopup(auth, new GoogleAuthProvider()); navigate('/app', { replace: true }); }
     catch (e) { setError(friendly(e)); } finally { setBusy(false); }
   }
-  return <div className="auth-layout"><aside className="auth-story"><Brand/><div><span className="eyebrow">PREDICT. PREVENT. RECOVER.</span><h1>Potential deserves<br/>a clearer path.</h1><p>A connected academic workspace.<br/>A more supported journey.</p><ConceptScene/></div><span className="auth-footer"><ShieldCheck size={16}/> Designed around student privacy · Team Zero Recoil</span></aside><main className="auth-main"><Link className="back-link" to="/"><ArrowLeft size={16}/> Back to AEGIS</Link><div className="auth-card"><span className="eyebrow">YOUR ACADEMIC WORKSPACE</span><h1>{mode === 'register' ? 'Start your journey.' : mode === 'reset' ? 'Let’s get you back in.' : 'Welcome back.'}</h1><p>{mode === 'register' ? 'Create a Student account. Faculty access is provisioned by your institution.' : mode === 'reset' ? 'Enter the email associated with your account.' : 'Sign in to see the bigger picture.'}</p>{demoMode && <div className="demo-note"><strong>Local demonstration</strong><span>Requires running emulators and seeded accounts.</span>{mode === 'login' && <span><b>student</b>, <b>faculty</b>, or <b>admin</b>@aegis.demo<br/>Password: <code>AegisDemo!2026</code></span>}</div>}
+  return <div className="auth-layout"><aside className="auth-story"><Brand/><div><span className="eyebrow">PREDICT. PREVENT. RECOVER.</span><h1>Potential deserves<br/>a clearer path.</h1><p>A connected academic workspace.<br/>A more supported journey.</p><ConceptScene/></div><span className="auth-footer"><ShieldCheck size={16}/> Designed around student privacy · Team Zero Recoil</span></aside><main className="auth-main"><Link className="back-link" to="/"><ArrowLeft size={16}/> Back to AEGIS</Link><div className="auth-card"><span className="eyebrow">YOUR ACADEMIC WORKSPACE</span><h1>{mode === 'register' ? 'Start your journey.' : mode === 'reset' ? 'Let’s get you back in.' : 'Welcome back.'}</h1><p>{mode === 'register' ? 'Create a Student account. Faculty access is provisioned by your institution.' : mode === 'reset' ? 'Enter the email associated with your account.' : 'Sign in to see the bigger picture.'}</p>{demoMode && <div className="demo-note"><strong>Local demonstration</strong><span>Uses local emulator records only. Sign in with your institution-issued credential. Existing synthetic fixtures remain optional.</span>{mode === 'login' && <details><summary>Existing local fixture access</summary><span><b>student</b>, <b>faculty</b>, or <b>admin</b>@aegis.demo<br/>Password: <code>AegisDemo!2026</code></span></details>}</div>}
     {error && <div className="inline-error" role="alert">{error}</div>}{notice && <div className="inline-success" role="status">{notice}</div>}
     <form onSubmit={e => { void submit(e); }}>
       {mode === 'register' && <label>Full name<input autoComplete="name" value={name} onChange={e => setName(e.target.value)} required maxLength={80}/></label>}

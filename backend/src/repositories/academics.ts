@@ -15,6 +15,7 @@ export class FirestoreAcademicRepository implements AcademicRepository {
       countsLimited: false, notifications: [],
     };
     if (!actor.institutionId) return result;
+    if (actor.profile.passwordChangeRequired) throw new ApiError(403, 'PASSWORD_CHANGE_REQUIRED', 'Complete account setup before accessing academic records.');
     if (!actor.emailVerified) throw new ApiError(403, 'EMAIL_UNVERIFIED', 'Verify your email before accessing academic records.');
     const scope = actor.institutionId;
     const institution = await this.db.collection('institutions').doc(scope).get();

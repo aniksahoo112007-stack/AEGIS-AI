@@ -40,6 +40,7 @@ export class MemoryAcademicStore implements AcademicStore {
         get: async path => { checkRead(); return this.read(draft, path); },
         query: async input => { checkRead(); return this.select(draft, input); },
         set: (path, data) => { writing = true; draft.set(path, structuredClone(data)); },
+        delete: path => { writing = true; draft.delete(path); },
         create: (path, data) => { writing = true; if (draft.has(path)) throw new Error('Duplicate document'); draft.set(path, structuredClone(data)); },
       });
       this.records = draft;

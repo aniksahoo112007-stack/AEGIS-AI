@@ -7,6 +7,8 @@ import { useAuth } from '../providers/AuthProvider';
 import { AcademicFrame, PageControls } from '../components/AcademicUI';
 
 const titles: Record<string, string> = {
+  'institution.bootstrapped': 'Institution ownership established', 'institution.updated': 'Institution name updated', 'account.active': 'Account access restored', 'account.suspended': 'Account access suspended', 'account.temporary_credential_replaced': 'Unused initial credential replaced', 'account.personal_password_confirmed': 'Personal password and fresh-session requirement confirmed', 'account.email_request_accepted': 'Email request accepted; delivery unconfirmed', 'account.email_verification_simulated': 'Local verification action requested',
+  'account.provisioned': 'Account and academic assignments created', 'account.provisioning_incomplete': 'Account setup needs attention', 'account.password_setup_requested': 'Local password setup action requested',
   'agent_workflow.queued': 'Academic assistance requested', 'agent_workflow.result_saved': 'Academic assistance result saved',
   'agent_workflow.failed': 'Academic assistance could not complete', 'agent_workflow.cancelled': 'Academic assistance cancelled', 'agent_workflow.expired': 'Academic assistance deadline reached',
   'agent_approval.accept': 'Student accepted a voluntary plan', 'agent_approval.decline': 'Student declined a voluntary plan', 'agent_approval.approve': 'Faculty approved an advisory proposal', 'agent_approval.reject': 'Faculty rejected an advisory proposal', 'agent_approval.cancel': 'Advisory proposal cancelled', 'agent_approval.stale_cancelled': 'Outdated advisory proposal cancelled',

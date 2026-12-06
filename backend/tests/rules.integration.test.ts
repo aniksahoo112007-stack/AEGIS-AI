@@ -24,10 +24,15 @@ afterAll(async () => {
   await environment.cleanup();
 });
 describe('client database boundary', () => {
+  it('denies a stale direct profile session after a trusted password/account action', async () => {
+    await environment.withSecurityRulesDisabled(async context => { await updateDoc(doc(context.firestore(), 'users', uid), { sessionAfter: Math.floor(Date.now() / 1000) + 60 }); });
+    try { await assertFails(getDoc(doc(environment.authenticatedContext(uid, { role: 'student', institutionId: 'test-institution' }).firestore(), 'users', uid))); }
+    finally { await environment.withSecurityRulesDisabled(async context => { await updateDoc(doc(context.firestore(), 'users', uid), { sessionAfter: 0 }); }); }
+  });
   it('denies Phase 02 goals, attendance, history and operation ledger writes for every client role', async () => {
     for (const role of ['student', 'faculty', 'administrator']) {
       const db = environment.authenticatedContext(uid, { role, institutionId: 'test-institution' }).firestore();
-      for (const collection of ['personalGoals', 'attendanceSessions', 'attendanceRecords', 'attendanceRevisions', 'academicOperations', 'academicUniqueCodes', 'assessmentResultRevisions', 'academicSupportNotes', 'academicIntelligence', 'intelligenceHistory', 'intelligenceOperations', 'academicEvidenceRevisions', 'academicEvidenceScopes', 'supportPolicies', 'supportPolicyRevisions']) {
+      for (const collection of ['personalGoals', 'attendanceSessions', 'attendanceRecords', 'attendanceRevisions', 'academicOperations', 'academicUniqueCodes', 'assessmentResultRevisions', 'academicSupportNotes', 'academicIntelligence', 'intelligenceHistory', 'intelligenceOperations', 'academicEvidenceRevisions', 'academicEvidenceScopes', 'supportPolicies', 'supportPolicyRevisions', 'accountProvisioning', 'accountIdentifiers', 'accountPasswordOperations', 'accountSetupLocks', 'accountLifecycleOperations', 'accountDeletionOperations', 'accountLifecycleLocks', 'accountEmailOperations', 'accountEmailLimits']) {
         await assertFails(setDoc(doc(db, collection, uid), { institutionId: 'test-institution', studentId: uid }));
         await assertFails(getDoc(doc(db, collection, uid)));
       }

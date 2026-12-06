@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Cloud, Activity, ArrowUpRight, BookOpen, Bot, Building2, ChevronDown, Command, Fingerprint, GraduationCap, LayoutDashboard, LogOut, Menu, Moon, PanelLeftClose, Search, Settings2, ShieldCheck, Sun, Target, UserRound, Users, Waypoints, X, type LucideIcon } from 'lucide-react';
+import { Cloud, Activity, ArrowUpRight, BookOpen, Bot, Building2, ChevronDown, Command, Fingerprint, GraduationCap, LayoutDashboard, LogOut, Menu, Moon, PanelLeftClose, Search, Settings2, ShieldCheck, Sun, Target, TrendingUp, UserRound, Users, Waypoints, X, type LucideIcon } from 'lucide-react';
 import type { Role } from '@aegis/shared';
 import { useAuth } from '../providers/AuthProvider';
 import { useTheme } from '../providers/ThemeProvider';
@@ -10,8 +10,9 @@ const navigation: Record<Role, { path: string; title: string; icon: LucideIcon; 
   student: [
     { path: '', title: 'Command center', icon: LayoutDashboard, group: 'MY WORKSPACE' },
     { path: '/twin', title: 'Academic Digital Twin', icon: Fingerprint, group: 'MY WORKSPACE' },
+    { path: '/predictive', title: 'What-if Scenario Lab', icon: TrendingUp, group: 'INTELLIGENCE & SUPPORT' },
     { path: '/learning', title: 'Practice & Learning', icon: BookOpen, group: 'INTELLIGENCE & SUPPORT' },
-    { path: '/copilot', title: 'AEGIS Copilot', icon: Bot, group: 'MY WORKSPACE' },
+    { path: '/copilot', title: 'AEGIS Copilot', icon: Bot, group: 'INTELLIGENCE & SUPPORT' },
     { path: '/subjects', title: 'Subject intelligence', icon: BookOpen, group: 'ACADEMIC EVIDENCE' },
     { path: '/attendance', title: 'Attendance & recovery', icon: Activity, group: 'ACADEMIC EVIDENCE' },
     { path: '/assessments', title: 'Assessments', icon: GraduationCap, group: 'ACADEMIC EVIDENCE' },
@@ -22,6 +23,7 @@ const navigation: Record<Role, { path: string; title: string; icon: LucideIcon; 
     { path: '/classrooms', title: 'Assigned classrooms', icon: Building2, group: 'ACADEMIC OPERATIONS' },
     { path: '/attendance', title: 'Attendance workspace', icon: Activity, group: 'ACADEMIC OPERATIONS' },
     { path: '/assessments', title: 'Assessments & grading', icon: GraduationCap, group: 'ACADEMIC OPERATIONS' },
+    { path: '/early-warning', title: 'Early Warning Center', icon: TrendingUp, group: 'INTELLIGENCE & SUPPORT' },
     { path: '/intelligence', title: 'Student intelligence', icon: Fingerprint, group: 'INTELLIGENCE & SUPPORT' },
     { path: '/copilot', title: 'AI support workspace', icon: Bot, group: 'INTELLIGENCE & SUPPORT' },
     { path: '/support', title: 'Academic support', icon: ShieldCheck, group: 'INTELLIGENCE & SUPPORT' },
@@ -32,7 +34,9 @@ const navigation: Record<Role, { path: string; title: string; icon: LucideIcon; 
     { path: '/departments', title: 'Departments', icon: Building2, group: 'DIRECTORIES & ACCESS' },
     { path: '/classrooms', title: 'Classrooms', icon: Waypoints, group: 'DIRECTORIES & ACCESS' },
     { path: '/subjects', title: 'Subjects', icon: BookOpen, group: 'DIRECTORIES & ACCESS' },
-    { path: '/users', title: 'User directory', icon: Users, group: 'DIRECTORIES & ACCESS' },
+    { path: '/students', title: 'Students', icon: GraduationCap, group: 'DIRECTORIES & ACCESS' },
+    { path: '/faculty', title: 'Faculty', icon: Users, group: 'DIRECTORIES & ACCESS' },
+    { path: '/users', title: 'People & accounts', icon: Users, group: 'DIRECTORIES & ACCESS' },
     { path: '/enrollments', title: 'Enrollments', icon: GraduationCap, group: 'DIRECTORIES & ACCESS' },
     { path: '/policy', title: 'Support policy', icon: Settings2, group: 'GOVERNANCE' },
     { path: '/agents', title: 'Agent operations', icon: Bot, group: 'GOVERNANCE' },
@@ -48,10 +52,11 @@ function subscribeCompact(listener: () => void) {
 }
 const compactSnapshot = () => window.matchMedia?.(compactQuery).matches ?? false;
 export default function IntelligenceShell() {
-  const { me, logout } = useAuth(), { theme, toggle } = useTheme(), navigate = useNavigate(), location = useLocation();
-  const [mobile, setMobile] = useState(false), [collapsed, setCollapsed] = useState(false), [profileOpen, setProfileOpen] = useState(false), [palette, setPalette] = useState(false), [error, setError] = useState('');
+  const { me, logout } = useAuth(), { theme, toggle, restoreSavedTheme } = useTheme(), navigate = useNavigate(), location = useLocation();
+  const [mobile, setMobile] = useState(false), [collapsed, setCollapsed] = useState(false), [profileOpen, setProfileOpen] = useState(false), [palette, setPalette] = useState(false), [error, setError] = useState(''), [signingOut, setSigningOut] = useState(false);
   const compact = useSyncExternalStore(subscribeCompact, compactSnapshot), sidebar = useRef<HTMLElement>(null);
   const profile = me!.profile, role = profile.role, links = navigation[role];
+  useEffect(() => { restoreSavedTheme?.(profile.theme); }, [profile.theme, restoreSavedTheme]);
   const active = links.find(item => location.pathname === `/app/${role}${item.path}`)?.title ?? 'My profile';
   useEffect(() => {
     if (!compact || !mobile) return;
@@ -72,13 +77,13 @@ export default function IntelligenceShell() {
     };
     window.addEventListener('keydown', handle); return () => window.removeEventListener('keydown', handle);
   }, [compact, mobile, palette]);
-  async function leave() { try { await logout(); navigate('/login', { replace: true }); } catch { setError('Sign out failed. Please try again.'); } }
+  async function leave() { if (signingOut) return; setSigningOut(true); setError(''); try { await logout(); setProfileOpen(false); navigate('/login', { replace: true }); } catch { setError('Sign out failed. Please try again.'); } finally { setSigningOut(false); } }
   return <div className={`dashboard-layout intelligence-layout ${collapsed ? 'navigation-collapsed' : ''}`}><a className="skip-link" href="#main">Skip to content</a>{mobile && <button className="sidebar-scrim" aria-label="Close navigation overlay" onClick={() => setMobile(false)}/>}
     <aside ref={sidebar} inert={compact && !mobile} aria-hidden={compact && !mobile ? true : undefined} role={compact && mobile ? "dialog" : undefined} aria-modal={compact && mobile ? true : undefined} className={`sidebar ${mobile ? 'sidebar-open' : ''}`} aria-label={`${role} workspace`}><div className="sidebar-brand"><Brand/><button className="icon-button mobile-only" aria-label="Close navigation" onClick={() => setMobile(false)}><X size={20}/></button></div><div className="workspace-selector"><span className="workspace-avatar"><ShieldCheck size={19}/></span><div><strong>AEGIS Intelligence</strong><small>{role} workspace</small></div></div>
-      <button className="command-trigger" onClick={() => setPalette(true)} aria-haspopup="dialog"><Search size={16}/><span>Navigate workspace</span><kbd>Ctrl K</kbd></button>
-      <nav aria-label="Workspace navigation">{links.map((item, i) => <div key={item.path}>{links[i - 1]?.group !== item.group && <span className="nav-label">{item.group}</span>}<NavLink end title={item.title} to={`/app/${role}${item.path}`} onClick={() => setMobile(false)}><item.icon size={18}/><span>{item.title}</span></NavLink></div>)}<span className="nav-label">ACCOUNT</span><NavLink title="My profile" to="/app/profile" onClick={() => setMobile(false)}><UserRound size={18}/><span>My profile</span></NavLink></nav>
-      <div className="sidebar-bottom"><button className="collapse-toggle" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}><PanelLeftClose size={18}/><span>{collapsed ? 'Expand' : 'Collapse sidebar'}</span></button><Link to="/"><ArrowUpRight size={17}/><span>About AEGIS</span></Link><button onClick={() => { void leave(); }}><LogOut size={17}/><span>Sign out</span></button><span className="sidebar-credit">TEAM ZERO RECOIL</span></div>
-    </aside><div className="workspace-body" inert={compact && mobile}><header className="topbar"><div className="topbar-breadcrumb"><button className="icon-button mobile-only" aria-label="Open navigation" onClick={() => setMobile(true)}><Menu size={20}/></button><span>{role}</span><span className="slash">/</span><strong>{active}</strong></div><div className="topbar-actions"><button className="icon-button" aria-label="Open command palette" onClick={() => setPalette(true)}><Command size={18}/></button><button className="icon-button" onClick={toggle} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}>{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button><div className="popover-anchor"><button className="profile-button" aria-label="Open profile menu" aria-expanded={profileOpen} onClick={() => setProfileOpen(value => !value)}><span className="avatar">{profile.displayName.slice(0, 2).toUpperCase()}</span><span className="topbar-name">{profile.displayName.split(' ')[0]}</span><ChevronDown size={14}/></button>{profileOpen && <div className="popover profile-popover"><strong>{profile.displayName}</strong><small>{role}</small><Link to="/app/profile" onClick={() => setProfileOpen(false)}>Manage profile</Link><button onClick={() => { void leave(); }}>Sign out</button></div>}</div></div></header>
+      <button aria-label="Navigate workspace" title="Navigate workspace" className="command-trigger" onClick={() => setPalette(true)} aria-haspopup="dialog"><Search size={16}/><span>Navigate workspace</span><kbd>Ctrl K</kbd></button>
+      <nav aria-label="Workspace navigation" tabIndex={0} aria-describedby="navigation-scroll-help"><span id="navigation-scroll-help" className="sr-only">Scroll for more pages. Use Tab to reach every navigation link.</span>{links.map((item, i) => <div key={item.path}>{links[i - 1]?.group !== item.group && <span className="nav-label">{item.group}</span>}<NavLink end aria-label={item.title} title={item.title} to={`/app/${role}${item.path}`} onClick={() => setMobile(false)}><item.icon size={18}/><span>{item.title}</span></NavLink></div>)}<span className="nav-label">ACCOUNT</span><NavLink aria-label="My profile" title="My profile" to="/app/profile" onClick={() => setMobile(false)}><UserRound size={18}/><span>My profile</span></NavLink></nav>
+      <div className="sidebar-bottom"><button className="collapse-toggle" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}><PanelLeftClose size={18}/><span>{collapsed ? 'Expand' : 'Collapse sidebar'}</span></button><Link to="/" aria-label="About AEGIS" title="About AEGIS"><ArrowUpRight size={17}/><span>About AEGIS</span></Link><button aria-label="Sign out" title="Sign out" onClick={() => { void leave(); }}><LogOut size={17}/><span>Sign out</span></button><span className="sidebar-credit">TEAM ZERO RECOIL</span></div>
+    </aside><div className="workspace-body" inert={compact && mobile}><header className="topbar"><div className="topbar-breadcrumb"><button className="icon-button mobile-only" aria-label="Open navigation" onClick={() => setMobile(true)}><Menu size={20}/></button><span>{role}</span><span className="slash">/</span><strong>{active}</strong></div><div className="topbar-actions"><button className="icon-button" aria-label="Open command palette" onClick={() => setPalette(true)}><Command size={18}/></button><button className="icon-button" onClick={toggle} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}>{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button><div className="popover-anchor"><button className="profile-button" aria-label="Open profile menu" aria-expanded={profileOpen} onClick={() => setProfileOpen(value => !value)}><span className="avatar">{profile.displayName.slice(0, 2).toUpperCase()}</span><span className="topbar-name">{profile.displayName.split(' ')[0]}</span><ChevronDown size={14}/></button>{profileOpen && <div className="popover profile-popover"><strong>{profile.displayName}</strong><small>{role}</small><Link to="/app/profile" onClick={() => setProfileOpen(false)}>Manage profile</Link><button type="button" disabled={signingOut} onClick={() => { void leave(); }}>{signingOut ? 'Signing out…' : 'Sign out'}</button></div>}</div></div></header>
       {me!.mode === 'emulator' && <div className="demo-banner"><span className="demo-label">LOCAL DEMO</span> Synthetic academic records · Firebase emulators · advisory heuristics</div>}{error && <p role="alert" className="inline-error">{error}</p>}
       <main id="main" className="workspace-main"><div key={location.pathname} className="route-entry"><Outlet/></div></main><footer className="workspace-footer"><span>AEGIS AI · Predict. Prevent. Recover.</span><span>Evidence first. Human decisions.</span></footer></div>
     {palette && <CommandPalette entries={[...links.map(l => ({ path: `/app/${role}${l.path}`, title: l.title, icon: l.icon })), { path: '/app/profile', title: 'My profile', icon: UserRound }]} close={() => setPalette(false)} choose={path => { navigate(path); setMobile(false); setPalette(false); }}/>}</div>;

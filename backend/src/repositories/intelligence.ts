@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { calculateIntelligence, DEFAULT_SUPPORT_POLICY, INTELLIGENCE_ENGINE_VERSION, intelligenceSnapshotSchema, supportPolicySchema, policyWriteSchema, policyResponseSchema, twinResponseSchema, reconcileSchema, acknowledgeSchema, institutionalIntelligenceSchema, type AcademicOverview, type SupportPolicy } from '@aegis/shared';
+import { buildPredictiveBaseline, calculateIntelligence, DEFAULT_SUPPORT_POLICY, INTELLIGENCE_ENGINE_VERSION, intelligenceSnapshotSchema, supportPolicySchema, policyWriteSchema, policyResponseSchema, twinResponseSchema, reconcileSchema, acknowledgeSchema, institutionalIntelligenceSchema, type AcademicOverview, type SupportPolicy } from '@aegis/shared';
 import type { Principal } from '../middleware/auth.js';
 import type { AcademicReader, AcademicStore } from './academic-store.js';
 import type { WriteContext } from './command-center.js';
@@ -21,7 +21,7 @@ export class IntelligenceRepository {
     return policyResponseSchema.parse({ policy: row ? supportPolicySchema.parse(row.data.policy) : DEFAULT_SUPPORT_POLICY, configured: !!row, updatedAt: row?.data.updatedAt ?? null });
   }
   async institution(actor: Principal) {
-    const institutionId = await this.authorize(this.store, actor, ['administrator']), { policy } = await this.policy(actor);
+    const institutionId = await this.authorize(this.store, actor, ['administrator']), settings = await this.policy(actor), { policy } = settings;
     const rows = await this.store.query({ collection: 'academicIntelligence', filters: [{ field: 'institutionId', op: '==', value: institutionId }, { field: 'scopeKey', op: '==', value: 'student' }], limit: 101 });
     const eligible: z.infer<typeof intelligenceSnapshotSchema>[] = [];
     for (const row of rows.slice(0, 100)) {
@@ -32,12 +32,15 @@ export class IntelligenceRepository {
       const snapshot = intelligenceSnapshotSchema.parse(row.data.snapshot);
       if (snapshot.policyVersion === policy.version && snapshot.engineVersion === INTELLIGENCE_ENGINE_VERSION) eligible.push(snapshot);
     }
-    return institutionalIntelligenceSchema.parse({ measuredAt: new Date().toISOString(), savedSnapshots: Math.min(rows.length, 100), eligibleSnapshots: eligible.length, minimumGroupSize: policy.minimumGroupSize, currentPolicyVersion: policy.version, latestSavedAt: rows.map(r => String(r.data.updatedAt)).sort().at(-1) ?? null, limited: rows.length > 100,
+    return institutionalIntelligenceSchema.parse({ measuredAt: new Date().toISOString(), savedSnapshots: Math.min(rows.length, 100), eligibleSnapshots: eligible.length, minimumGroupSize: policy.minimumGroupSize, currentPolicyVersion: policy.version, latestSavedAt: rows.map(r => String(r.data.updatedAt)).sort((a, b) => a.localeCompare(b)).at(-1) ?? null, limited: rows.length > 100,
+      forecastPolicy: { name: policy.name, configured: settings.configured, attendanceRequirement: policy.attendanceRequirement, attendanceWarning: policy.attendanceWarning, lowPerformance: policy.lowPerformance },
+      forecastCoverage: { attendanceEvidence: this.suppressed(eligible.filter(s => s.attendance.conducted >= policy.minimumAttendance).length, policy.minimumGroupSize), assessmentEvidence: this.suppressed(eligible.filter(s => s.subjects.some(subject => subject.graded >= policy.minimumGrades)).length, policy.minimumGroupSize), incompleteWindows: this.suppressed(eligible.filter(s => s.incomplete).length, policy.minimumGroupSize), missingTimestamps: this.suppressed(eligible.filter(s => s.sourceFreshness === null).length, policy.minimumGroupSize), reconciliation: 'not_performed' },
       categories: intelligenceSnapshotSchema.shape.category.options.map(category => {
         const count = eligible.filter(snapshot => snapshot.category === category).length;
         return { category, count: count >= policy.minimumGroupSize ? count : null };
       }), limitations: ['Distribution describes saved student snapshots, not a live institutional risk prediction.', 'Source freshness has not been reconciled for every student; changed source records may make saved snapshots stale.', 'Counts below the configured minimum group size are suppressed.', 'Only active students with active enrollment and the current policy/engine version are eligible.'] });
   }
+  private suppressed(count: number, minimum: number) { return count >= minimum ? count : null; }
   async savePolicy(actor: Principal, input: z.infer<typeof policyWriteSchema>, context: WriteContext) {
     const command = policyWriteSchema.parse(input), at = new Date().toISOString();
     return this.store.transaction(async tx => {
@@ -78,6 +81,15 @@ export class IntelligenceRepository {
     const historyRows = await this.store.query({ collection: 'intelligenceHistory', filters: [{ field: 'institutionId', op: '==', value: current.institutionId }, { field: 'twinId', op: '==', value: current.id }, { field: 'scopeSignature', op: '==', value: current.scopeSignature }], order: { field: 'createdAt', direction: 'desc' }, limit: 51 });
     const history = historyRows.map(h => ({ id: h.id, at: z.string().parse(h.data.createdAt), description: z.string().parse(h.data.description), fingerprint: z.string().parse(h.data.fingerprint), changes: h.data.changes ?? [], resolvedSignals: h.data.resolvedSignals ?? [] })).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 50);
     return twinResponseSchema.parse({ snapshot, policy: current.policy, fingerprint: current.fingerprint, persisted: !!saved, stale: !!row && !saved, savedAt: row?.data.updatedAt ?? null, history });
+  }
+  async predictive(actor: Principal, scope?: IntelligenceScope) {
+    // Current reuses the same role, active membership, subject and evidence guards
+    // as the Twin. No scenario, provider call, history read or write is necessary.
+    const current = await this.current(actor, scope);
+    const policy = await this.policy(actor);
+    if (JSON.stringify(policy.policy) !== JSON.stringify(current.policy)) throw conflict();
+    if (JSON.stringify(await this.guards(this.store, actor, scope)) !== JSON.stringify(current.guards)) throw conflict();
+    return buildPredictiveBaseline(current.data, current.snapshot, current.policy, current.fingerprint, policy.configured);
   }
   async reconcile(actor: Principal, input: z.infer<typeof reconcileSchema>, context: WriteContext, scope?: IntelligenceScope) {
     const command = reconcileSchema.parse(input), current = await this.current(actor, scope), now = new Date().toISOString();

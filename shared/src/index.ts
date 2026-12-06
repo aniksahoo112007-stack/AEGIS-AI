@@ -1,7 +1,11 @@
 import { providerSelectionSchema } from './ai-gateway.js';
 import { z } from 'zod';
+export * from './account-security.js';
+export * from './account-email.js';
 export * from './academic.js';
 export * from './intelligence.js';
+export * from './predictive.js';
+export * from './provisioning.js';
 export * from './workflows.js';
 import { academicFindingSchema, recoveryTaskSchema, privatePracticeQuestionSchema } from './workflows.js';
 
@@ -21,6 +25,9 @@ export const userSchema = z.strictObject({
   status: z.enum(['active', 'suspended']), academicGoal: z.string().max(240),
   theme: z.enum(['dark', 'light']), synthetic: z.boolean(),
   createdAt: timestampSchema, updatedAt: timestampSchema,
+  institutionIdentifier: z.string().max(40).optional(), departmentId: idSchema.optional(),
+  onboarding: z.enum(['setup_required', 'ready']).optional(), provisioningOperation: idSchema.optional(),
+  deletionOperation: z.string().regex(/^[a-f0-9]{64}$/).optional(), passwordChangeRequired: z.boolean().optional(), sessionAfter: z.number().int().nonnegative().optional(),
 });
 export type UserProfile = z.infer<typeof userSchema>;
 export const scopedFields = {
@@ -30,7 +37,7 @@ export const scopedFields = {
 export const classroomSchema = z.strictObject({
   ...scopedFields, departmentId: idSchema, name: z.string().min(1).max(100),
   facultyIds: z.array(idSchema).max(30), status: z.enum(['active', 'archived']),
-  academicYear: z.string().max(20).optional(), section: z.string().max(30).optional(), revision: z.number().int().nonnegative().optional(),
+  academicYear: z.string().max(20).optional(), semester: z.string().max(30).optional(), section: z.string().max(30).optional(), revision: z.number().int().nonnegative().optional(),
 });
 export type Classroom = z.infer<typeof classroomSchema>;
 export const enrollmentSchema = z.strictObject({

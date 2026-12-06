@@ -1,22 +1,19 @@
 /* AEGIS design tokens. Semantic aliases preserve the existing component contracts. */
-:root {
-  --bg:#070b14; --surface:#0c1322; --surface-2:#111c2d; --text:#f1f5f9; --soft:#c7d3e3;
-  --muted:#94a3b8; --border:#243247; --cyan:#67e8f9; --cyan-ink:#06232b; --violet:#b9a2ff;
-  --green:#34d399; --amber:#fbbf24; --critical:#f87171; --blue:#3b82f6; --hover:#18283e;
-  --font-display:Inter,"Segoe UI Variable","Segoe UI",sans-serif;
-  --font-mono:"Cascadia Code",Consolas,monospace;
+:root, :root[data-theme="light"], [data-theme="light"] {
+  color-scheme:light; --bg:#f5f7f5; --surface:#ffffff; --surface-2:#eef3f4; --text:#203038; --soft:#465963;
+  --muted:#596b75; --border:#dce5e5; --cyan:#176c7b; --cyan-ink:#ffffff; --violet:#7464ac;
+  --green:#28745a; --amber:#8b601c; --critical:#b4474d; --blue:#3d6fba; --hover:#e9f0f2;
+  --font-display:Inter,"Segoe UI Variable","Segoe UI",sans-serif; --font-mono:"Cascadia Code",Consolas,monospace;
   --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-5:24px; --space-6:32px; --space-7:48px;
-  --radius-sm:8px; --radius-md:14px; --radius-lg:22px;
-  --shadow:0 16px 40px #00000026; --elevation-dialog:0 32px 100px #00000066;
-  --duration-fast:140ms; --duration-normal:240ms; --duration-slow:420ms;
-  --focus-color:var(--cyan); --chart-grid:var(--border); --chart-primary:var(--cyan); --chart-secondary:var(--violet);
-  --sidebar-width:254px;
+  --radius-sm:10px; --radius-md:16px; --radius-lg:22px; --shadow:0 8px 28px #273d4a0c; --elevation-dialog:0 24px 80px #20323b26;
+  --duration-fast:140ms; --duration-normal:220ms; --duration-slow:360ms;
+  --focus-color:var(--cyan); --chart-grid:var(--border); --chart-primary:var(--cyan); --chart-secondary:var(--violet); --sidebar-width:244px;
 }
-:root[data-theme="light"], [data-theme="light"] {
-  --bg:#f2f5fa; --surface:#ffffff; --surface-2:#eaf0f7; --text:#14243b; --soft:#334b66;
-  --muted:#52647b; --border:#cbd6e5; --cyan:#08677b; --cyan-ink:#ffffff; --violet:#6640b2;
-  --green:#087b57; --amber:#8a5808; --critical:#b72c39; --blue:#225dc5; --hover:#e4edf7;
-  --shadow:0 12px 36px #203e6510; --elevation-dialog:0 28px 90px #203e6530;
+:root[data-theme="dark"], [data-theme="dark"] {
+  color-scheme:dark; --bg:#1b242d; --surface:#24313d; --surface-2:#2c3a48; --text:#edf2f5; --soft:#c7d3dc;
+  --muted:#b0bec8; --border:#405160; --cyan:#88c1c9; --cyan-ink:#182e36; --violet:#c0b2e0;
+  --green:#a0ccad; --amber:#e3bf83; --critical:#f4a7ae; --blue:#a8c5ef; --hover:#354755;
+  --shadow:0 10px 30px #0e182126; --elevation-dialog:0 24px 80px #0e182166;
 }
 html { scroll-behavior:smooth; scrollbar-gutter:stable; }
 body { font-family:var(--font-display); }
@@ -174,3 +171,48 @@ kbd { margin-left:auto; font:9px var(--font-mono); border:1px solid var(--border
 @media(prefers-reduced-motion:reduce) {
   html { scroll-behavior:auto; } *, *:before, *:after { animation:none!important; transition:none!important; scroll-behavior:auto!important; }
 }
+
+/* Phase05.1: calm academic surfaces; behavior and semantic tokens stay shared. */
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
+body { font-size:14px; }
+.panel { border-color:color-mix(in srgb,var(--border) 75%,transparent); box-shadow:var(--shadow); border-radius:var(--radius-md); }
+.academic-heading h1 { font-size:clamp(25px,3vw,35px); letter-spacing:-.8px; }
+.academic-heading p { max-width:70ch; }
+.academic-table td { padding:14px 12px; vertical-align:top; }
+.academic-table th { font-weight:600; color:var(--muted); }
+.academic-table tbody tr:hover { background:color-mix(in srgb,var(--surface-2) 65%,transparent); }
+.academic-center input,.academic-center select,.academic-center textarea,.academic-dialog input,.academic-dialog select { background:var(--surface-2); color:var(--text); border:1px solid var(--border); border-radius:var(--radius-sm); min-height:44px; padding:10px 12px; }
+.academic-center input[type="checkbox"],.academic-dialog input[type="checkbox"] { min-height:20px; width:20px; padding:0; }
+.button { border-radius:var(--radius-sm); min-height:42px; transition:background var(--duration-fast),box-shadow var(--duration-fast); }
+button:disabled { cursor:not-allowed; }
+.inline-error { color:var(--text); background:color-mix(in srgb,var(--critical) 7%,var(--surface)); border-color:color-mix(in srgb,var(--critical) 30%,var(--border)); }
+.inline-success { color:var(--text); background:color-mix(in srgb,var(--green) 7%,var(--surface)); border-color:color-mix(in srgb,var(--green) 28%,var(--border)); }
+.intelligence-layout .sidebar { height:100dvh; overflow:visible; background:var(--surface); padding-top:22px; }
+.intelligence-layout .sidebar nav { flex:1; min-height:0; overflow-y:auto; padding-right:3px; scrollbar-width:none; -ms-overflow-style:none; }
+.intelligence-layout .sidebar nav::-webkit-scrollbar { width:0; height:0; }
+.intelligence-layout .sidebar-bottom { flex-shrink:0; margin-top:12px; }
+.intelligence-layout .sidebar nav a { border-radius:12px; min-height:42px; }
+.intelligence-layout .sidebar nav a.active { background:color-mix(in srgb,var(--cyan) 10%,var(--surface)); color:var(--cyan); box-shadow:none; }
+.intelligence-layout .topbar { background:var(--surface); backdrop-filter:none; }
+.status-dot { box-shadow:none; }
+.account-dialog { width:min(860px,calc(100vw - 32px)); max-height:90dvh; overflow:auto; color:var(--text); background:var(--surface); border:1px solid var(--border); box-shadow:var(--elevation-dialog); }
+.account-dialog::backdrop { background:color-mix(in srgb,var(--text) 24%,transparent); }
+.account-dialog label { display:grid; gap:8px; margin-block:10px; }
+.account-dialog fieldset { min-width:0; }
+.academic-reference { border-color:var(--border); border-radius:var(--radius-sm); margin-block:16px; }
+.reference-selection details { max-width:100%; overflow-wrap:anywhere; }
+.directory-email { display:block; color:var(--muted); overflow-wrap:anywhere; }
+.faculty-recovery-inspector { border-top:3px solid var(--cyan); }
+.faculty-recovery-inspector>details { margin-block:18px; }
+.faculty-recovery-inspector h2 { font-size:22px; }
+.mission-architecture-details { margin-bottom:20px; }
+.mission-architecture-details>summary { cursor:pointer; color:var(--muted); padding:10px 0; }
+.hero-visual,.concept-scene,.twin-constellation { box-shadow:var(--shadow); }
+.foundation-banner { border-radius:var(--radius-lg); background:var(--surface); box-shadow:var(--shadow); }
+.architecture-flow span { box-shadow:none; background:var(--surface-2); }
+@media (max-width:600px) { .account-dialog { padding:18px; width:calc(100vw - 20px); } .academic-toolbar { row-gap:12px; } .faculty-recovery-inspector .academic-form-grid { grid-template-columns:1fr; } }
+@media (prefers-reduced-motion:reduce) { .button,.panel { transition:none; } }
+
+.intelligence-layout .sidebar nav:focus-visible { outline:2px solid var(--focus-color); outline-offset:2px; border-radius:8px; }
+.intelligence-layout .sidebar nav a:focus-visible { outline-offset:-2px; }
+@media (max-height:500px) { .intelligence-layout .sidebar { overflow-y:auto; scrollbar-width:none; } .intelligence-layout .sidebar nav { flex:none; overflow-y:visible; } .intelligence-layout .sidebar::-webkit-scrollbar { width:0; } }

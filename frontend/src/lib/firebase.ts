@@ -20,6 +20,7 @@ let persistence: Promise<void> = Promise.resolve();
 if (!config.success) issue = 'Firebase is not configured. Add the public web configuration described in GOOGLE_CLOUD_SETUP.md.';
 else if (demoMode && (!local || !config.data.projectId.startsWith('demo-'))) issue = 'Emulator mode requires an explicit local demo build and a demo project.';
 else if (!demoMode && config.data.projectId.startsWith('demo-')) issue = 'A demo project cannot be used in production mode.';
+else if (!demoMode && (import.meta.env.VITE_FIREBASE_CLOUD_APPROVED !== 'true' || import.meta.env.VITE_AUTH_EMULATOR_URL)) issue = 'Cloud authentication needs explicit approved configuration in an isolated environment without emulator URLs.';
 else {
   try {
     const app = initializeApp({ apiKey: config.data.apiKey, authDomain: config.data.authDomain, projectId: config.data.projectId });

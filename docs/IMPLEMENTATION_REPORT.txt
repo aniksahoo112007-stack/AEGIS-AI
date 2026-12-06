@@ -1,3 +1,29 @@
+## Phase 05.2 saved source status — 6 December 2026
+
+Complete774-line directive implemented incrementally in source/preparation: current subject-history authorization, isolated Firebase/bootstrap guards, transient admin credentials and mandatory server password-change/recovery/session revocation, approval-gated Brevo/action handler, account status/institution settings, cache repairs and original role-specific glass UI. Report: docs/PHASE052_IMPLEMENTATION.md; action matrix: docs/PHASE052_ACTION_AUDIT.md; setup: docs/PHASE052_FIREBASE_SETUP.md. Final recovery: artifacts/phase052/milestoneH-final-reviewed-source.zip plus manifests/integrity. Do not restore older snapshots over newer source.
+
+Acceptance PENDING. New tests/compiler/lint/build/browser/responsive/integrations, production Firebase/IAM/accounts and email are UNEXECUTED under standing telemetry/user Keep blocked restriction. Source hashes/ZIP integrity are not application verification. Earlier full integrations/Phase04.3 acceptance remain pending. Actual env/frozen AI/predictive math/dependencies/lockfile/Vite and backup preserved. No real account/email/cloud action, reset/reseed, commit/push/deploy or Phase06.
+
+## Phase05.1 combined functional and calm UI source milestone - 6 December2026
+
+Both complete instruction files were read. Source milestones A-F are saved: relationship-aware administrative management, strict Student/Faculty-only Firebase Admin provisioning with durable operation/identifier leases and fail-closed recovery, canonical assignments/enrollment, user-scoped academic cache revalidation, compact contextual faculty recovery, named administrator roster, verification onboarding and a light-first semantic design system preserving saved dark preferences. Recovery review also fences conflicting trusted claims and audits local password-setup actions without storing links/codes.
+
+New focused backend/frontend/rules regression source is WRITTEN, UNEXECUTED. No typecheck/lint/test/build/browser/live-provider/Firebase verification ran; prior287/288 and earlier integration observations are historical. Telemetry restriction remains binding. Frozen AI/config/env/dependency/math/rules files remain unchanged against the preflight hashes; no commit, push, deploy, database reset/reseed/delete, backup modification or Phase06. New identifier composite index is defined only, not deployed.
+
+Detailed implementation/action audit/operator startup and manual new-entity UI acceptance: docs/PHASE051_IMPLEMENTATION.md and docs/PHASE051_ACTION_AUDIT.md. Final recovery: artifacts/phase051/milestoneF-final-source.zip with final-integrity.json/changed-files.json/RECOVERY_STATUS.md. Source completion is not full academic lifecycle or visual acceptance. Groq blank diagnostic summary mismatch is documented separately without changing frozen AI contracts or nonempty validation.
+
+# Phase 05 deterministic predictive intelligence - 6 December 2026
+
+**Source milestones A-F saved; acceptance PENDING. All new executable/browser checks UNEXECUTED under the existing telemetry restriction.** Explicit operator authorization supersedes the earlier Phase05 restriction; Phase06 remains unauthorized.
+
+Added pure attendance/points/explicit-weight scenario mathematics, required opportunity/absence/feasibility outputs, truthful missing-policy/evidence states, a responsive Student What-if Lab with temporary comparisons and chart alternatives, configured subject support domains, scoped Faculty Early Warning and suppressed Administrator saved-evidence coverage. Baseline GETs reuse current Twin guards. No inference occurs during simulation; optional planning remains a separate existing Copilot action. No scenario/database collections, rules/index changes or official record writes.
+
+AI infrastructure, providers/models/order, environment/keys, contracts/transports/gateway/circuits/retries/budgets, package versions/lockfile and Vite are preserved. New regression source is unexecuted. Operator-reported earlier live provider successes and pre-repair183/187 focused tests are historical observations, not Phase05 or full Phase04.3 acceptance. No reset/reseed, dependency install, commit/push/deploy or Phase06.
+
+See [PHASE05_IMPLEMENTATION.md](PHASE05_IMPLEMENTATION.md) for inventory, formulas, API/auth decisions, limitations, exact operator commands and acceptance checklist. Latest recovery: artifacts/phase05/milestoneF-predictive-source.zip plus manifests; earlier A-E checkpoints are historical. Compilers/tests/rendering/integration and actual provider compatibility still require reviewed operator verification.
+
+---
+
 # Phase 04.3 targeted regression follow-up - 5 December 2026
 
 Operator-reported pre-patch focused results: 187 total,183 passed,4 failed. This follow-up corrects only test fixtures/expectations: recovery task diagnostic purpose; diagnostic max_tokens700; missing/null practice questions rejected at gateway before provider/tool success, with fully mocked provider isolation and exact correction/reservation/validation/no-persistence assertions. Added strict unknown-field and genuine two-provider reservation-exhaustion provenance regressions. Production source/budgets/transports/environment are unchanged.

@@ -1,9 +1,15 @@
+import { assertUnused } from './deletion-dependencies.js';
+import { offeringWriteSchema, adminDeleteSchema, adminDeleteResultSchema } from '@aegis/shared';
+import { administrativeDirectoryQuerySchema, teachingAssignmentSchema } from '@aegis/shared';
+import { institutionSettingsSchema, institutionSettingsWriteSchema } from '@aegis/shared';
 import { createHash } from 'node:crypto';
+import { AccountProvisioningRepository } from './account-provisioning.js';
+import type { AccountIdentity } from '../services/account-identity.js';
 import { IntelligenceRepository } from './intelligence.js';
 import { WorkflowRepository, type WorkflowAccess } from './workflows.js';
 import { createAIProvider, type AIProvider } from '../services/ai/provider.js';
 import { workflowStartSchema, type WorkflowStart } from '@aegis/shared';
-import { calculateIntelligence, facultyClassIntelligenceSchema } from '@aegis/shared';
+import { calculateIntelligence, forecastRisk, facultyClassIntelligenceSchema } from '@aegis/shared';
 import packageMetadata from '../../../package.json' with { type: 'json' };
 import {
   academicAttendanceSchema, academicOverviewSchema, assessmentRecordSchema, attendanceMetrics, attendanceSessionSchema, auditQuerySchema,
@@ -28,6 +34,12 @@ export interface WriteContext { requestId: string; signal: AbortSignal }
 
 export class CommandCenterRepository {
   constructor(private store: AcademicStore, private env: Env) {}
+  provisioning(identity: AccountIdentity) {
+    return new AccountProvisioningRepository(this.store, this.env, identity, {
+      authorize: (reader, actor) => this.authorize(reader, actor, ['administrator']), key: recordKey,
+      invalidate: (tx, scope, students, classrooms, at) => this.evidenceInvalidation(tx, scope, students, classrooms, at),
+    });
+  }
   workflows(provider: AIProvider = createAIProvider(this.env)) {
     return new WorkflowRepository(this.store, this.env, provider, {
       authorize: (reader, actor, roles) => this.authorize(reader, actor, roles),
@@ -104,10 +116,10 @@ export class CommandCenterRepository {
     return () => { for (const update of updates) tx.set(update.path, { institutionId, revision: update.revision, updatedAt: now }); };
   }
   private async authorize(reader: AcademicReader, actor: Principal, roles: readonly Principal['role'][]) {
-    if (!roles.includes(actor.role) || !actor.institutionId || !actor.emailVerified) throw unavailable();
+    if (!roles.includes(actor.role) || !actor.institutionId || !actor.emailVerified || actor.profile.passwordChangeRequired) throw unavailable();
     const row = await reader.get(`users/${actor.uid}`);
     const parsed = userSchema.safeParse(row?.data);
-    if (!parsed.success || parsed.data.id !== actor.uid || parsed.data.role !== actor.role || parsed.data.status !== 'active' || parsed.data.institutionId !== actor.institutionId) throw unavailable();
+    if (!parsed.success || parsed.data.id !== actor.uid || parsed.data.role !== actor.role || parsed.data.status !== 'active' || parsed.data.passwordChangeRequired || parsed.data.institutionId !== actor.institutionId) throw unavailable();
     const institution = await reader.get(`institutions/${actor.institutionId}`);
     if (institution?.data.status !== 'active') throw unavailable();
     return actor.institutionId;
@@ -262,8 +274,15 @@ export class CommandCenterRepository {
     await this.classroom(this.store, actor, scope, classroomId);
     const query = pageQuerySchema.parse(input);
     const rows = await this.scoped('attendanceSessions', scope, [equal('classroomId', classroomId), equal('recordedBy', actor.uid)], query.limit + 1, query.after);
-    const page = rows.slice(0, query.limit);
-    return sessionPageSchema.parse({ items: page.map(row => attendanceSessionSchema.parse(row.data)), nextCursor: rows.length > query.limit ? page.at(-1)?.id : null });
+    const page = rows.slice(0, query.limit), items: z.infer<typeof attendanceSessionSchema>[] = [];
+    for (const row of page) {
+      const session = attendanceSessionSchema.parse(row.data);
+      const subject = await this.store.get(`subjects/${session.subjectId}`);
+      if (subject?.data.institutionId === scope && subject.data.id === session.subjectId && subject.data.classroomId === classroomId && subject.data.status === 'active' && Array.isArray(subject.data.facultyIds) && subject.data.facultyIds.includes(actor.uid)) items.push(session);
+    }
+    // Never return a previously authored session after its subject assignment is revoked.
+    await this.authorize(this.store, actor, ['faculty']); await this.classroom(this.store, actor, scope, classroomId);
+    return sessionPageSchema.parse({ items, nextCursor: rows.length > query.limit ? page.at(-1)?.id : null });
   }
   async writeAttendance(actor: Principal, input: AttendanceWrite, context: WriteContext) {
     const parsed = attendanceWriteSchema.parse(input);
@@ -305,6 +324,23 @@ export class CommandCenterRepository {
       return result;
     });
   }
+  async institutionSettings(actor: Principal) {
+    const scope = await this.authorize(this.store, actor, ['administrator']), row = await this.store.get(`institutions/${scope}`);
+    return institutionSettingsSchema.parse({ id: scope, name: row?.data.name ?? '', status: row?.data.status, revision: row?.data.revision ?? 0 });
+  }
+  async saveInstitution(actor: Principal, raw: z.infer<typeof institutionSettingsWriteSchema>, context: WriteContext) {
+    const command = institutionSettingsWriteSchema.parse(raw);
+    return this.store.transaction(async tx => {
+      const scope = await this.authorize(tx, actor, ['administrator']), row = await tx.get(`institutions/${scope}`), id = recordKey(scope, actor.uid, command.operationId), previous = await tx.get(`academicOperations/${id}`), fingerprint = recordKey(JSON.stringify(command));
+      if (previous) return this.replay(previous, fingerprint);
+      const revision = z.number().int().nonnegative().parse(row?.data.revision ?? 0);
+      if (command.expectedRevision !== revision) throw conflict();
+      const at = new Date().toISOString(), result = { id: scope, revision: revision + 1, replayed: false };
+      context.signal.throwIfAborted(); tx.set(`institutions/${scope}`, { ...row?.data, name: command.name, revision: result.revision, updatedAt: at });
+      tx.create(`academicOperations/${id}`, { institutionId: scope, actorId: actor.uid, fingerprint, ...result, createdAt: at });
+      this.audit(tx, scope, actor, id, 'institution.updated', 'institution', scope, context, at, ['name']); return result;
+    });
+  }
   async institutionOverview(actor: Principal) {
     const scope = await this.authorize(this.store, actor, ['administrator']);
     const count = (collection: string, filters: StoreFilter[] = []) => this.store.count({ collection, filters: [equal('institutionId', scope), ...filters] });
@@ -317,7 +353,7 @@ export class CommandCenterRepository {
     return institutionOverviewSchema.parse({ measuredAt: new Date().toISOString(), activeStudents, faculty, departments, classrooms, subjects,
       attendance: { present, absent, excused, conducted: present + absent, percentage: present + absent ? present / (present + absent) * 100 : null },
       assessments, gradedResults, configured: { firebaseMode: this.env.FIREBASE_MODE, aiProvider: this.env.AI_PROVIDER, version: packageMetadata.version },
-      limitations: ['Counts are measured sequentially across concurrent aggregate queries, not one atomic institutional snapshot.', 'Connectivity beyond this successful database request has not been probed.', 'Academic agent workflows remain unavailable.'] });
+      limitations: ['Counts are measured sequentially across concurrent aggregate queries, not one atomic institutional snapshot.', 'Connectivity beyond this successful database request has not been probed.', 'AI workflow availability is assessed separately by Copilot under the configured provider and data policies.'] });
   }
   async auditLogs(actor: Principal, input: z.input<typeof auditQuerySchema>) {
     const scope = await this.authorize(this.store, actor, ['administrator']);
@@ -340,7 +376,7 @@ export class CommandCenterRepository {
     const items = await Promise.all(page.map(async row => {
       const actor = typeof row.data.actorId === 'string' && idSchema.safeParse(row.data.actorId).success ? await this.store.get(`users/${row.data.actorId}`) : null;
       const actorName = actor?.data.institutionId === scope && typeof actor.data.displayName === 'string' ? actor.data.displayName : null;
-      const entityCollections: Record<string, string> = { department: 'departments', classroom: 'classrooms', subject: 'subjects', assessment: 'assessments', student_intelligence: 'users', student: 'users', departments: 'departments', classrooms: 'classrooms', subjects: 'subjects', assessments: 'assessments' };
+      const entityCollections: Record<string, string> = { institution: 'institutions', department: 'departments', classroom: 'classrooms', subject: 'subjects', assessment: 'assessments', student_intelligence: 'users', student: 'users', user: 'users', departments: 'departments', classrooms: 'classrooms', subjects: 'subjects', assessments: 'assessments' };
       const collection = entityCollections[String(row.data.targetType)], target = collection && idSchema.safeParse(row.data.targetId).success ? await this.store.get(`${collection}/${String(row.data.targetId)}`) : null;
       const label = target?.data.institutionId === scope ? target.data.name ?? target.data.title ?? target.data.displayName : null;
       return { id: row.id, actorId: row.data.actorId, actorName, entityDescription: typeof label === 'string' ? label : null, institutionId: scope, action: row.data.action, targetType: row.data.targetType ?? 'record', targetId: row.data.targetId, createdAt: row.data.createdAt, requestId: row.data.requestId ?? null, result: row.data.result ?? 'succeeded', fields: row.data.fields ?? [] };
@@ -449,16 +485,16 @@ export class CommandCenterRepository {
         if (previous?.data.code && previous.data.code !== command.value.code) throw new ApiError(409, 'CODE_IMMUTABLE', 'A record code cannot be changed after creation.');
         uniquePath = `academicUniqueCodes/${recordKey(scope, collection, command.value.code)}`;
         const existing = await tx.get(uniquePath);
-        if (existing && existing.data.targetId !== id) throw new ApiError(409, 'CODE_EXISTS', 'This code already belongs to an institutional record.');
+        if (existing && existing.data.targetId !== (previous?.data.definitionId ?? id)) throw new ApiError(409, 'CODE_EXISTS', 'This code already belongs to an institutional record.');
         const legacy = await tx.query({ collection, filters: [equal('institutionId', scope), equal('code', command.value.code)], limit: 2 });
-        if (legacy.some(row => row.id !== id)) throw new ApiError(409, 'CODE_EXISTS', 'This code already belongs to an institutional record.');
+        if (legacy.some(row => row.id !== id && row.id !== (previous?.data.definitionId ?? id) && row.data.definitionId !== (previous?.data.definitionId ?? id))) throw new ApiError(409, 'CODE_EXISTS', 'This code already belongs to an institutional record.');
       }
-      const value = { ...command.value, id, institutionId: scope, createdAt: previous?.data.createdAt ?? now, updatedAt: now, synthetic: this.env.FIREBASE_MODE === 'emulator', revision: revision + 1 };
+      const value = { ...command.value, ...(collection === 'subjects' && previous?.data.definitionId ? { definitionId: previous.data.definitionId } : {}), id, institutionId: scope, createdAt: previous?.data.createdAt ?? now, updatedAt: now, synthetic: this.env.FIREBASE_MODE === 'emulator', revision: revision + 1 };
       const result = { id, revision: revision + 1, replayed: false };
       const changedClassrooms = collection === 'classrooms' ? [id] : collection === 'subjects' && typeof command.value.classroomId === 'string' ? [command.value.classroomId] : [];
       const invalidate = await this.evidenceInvalidation(tx, scope, [], changedClassrooms, now);
       context.signal.throwIfAborted(); invalidate(); tx.set(`${collection}/${id}`, value);
-      if (uniquePath) tx.set(uniquePath, { institutionId: scope, targetId: id, createdAt: now });
+      if (uniquePath) tx.set(uniquePath, { institutionId: scope, targetId: previous?.data.definitionId ?? id, createdAt: now });
       tx.create(`academicOperations/${operationKey}`, { institutionId: scope, actorId: actor.uid, fingerprint, ...result, createdAt: now });
       this.audit(tx, scope, actor, operationKey, `${collection}.${previous ? 'updated' : 'created'}`, collection, id, context, now, Object.keys(command.value));
       return result;
@@ -495,39 +531,151 @@ export class CommandCenterRepository {
     const command = subjectWriteSchema.parse(input);
     return this.configurationWrite(actor, 'subjects', id, command, context, async (tx, scope, previous) => {
       const room = await this.classroom(tx, actor, scope, command.value.classroomId);
-      if (room.departmentId !== command.value.departmentId || command.value.facultyIds.some(uid => !room.facultyIds.includes(uid))) throw unavailable();
-      if (previous && (previous.data.classroomId !== command.value.classroomId || previous.data.departmentId && previous.data.departmentId !== command.value.departmentId)) throw new ApiError(409, 'ASSOCIATION_IMMUTABLE', 'Create a new subject rather than moving historical subject records.');
+      const department = await tx.get(`departments/${command.value.departmentId}`);
+      if (department?.data.institutionId !== scope || department.data.id !== command.value.departmentId || department.data.status !== 'active') throw unavailable();
       for (const uid of command.value.facultyIds) {
         const profile = await tx.get(`users/${uid}`);
         if (profile?.data.institutionId !== scope || profile.data.role !== 'faculty' || profile.data.status !== 'active') throw unavailable();
       }
-      if (command.value.status === 'archived') {
-        const assessments = await tx.query({ collection: 'assessments', filters: [equal('institutionId', scope), equal('subjectId', id)], limit: 1 });
-        const attendance = await tx.query({ collection: 'attendanceRecords', filters: [equal('institutionId', scope), equal('subjectId', id)], limit: 1 });
-        if (assessments.length || attendance.length) throw new ApiError(409, 'ACTIVE_REFERENCES', 'This subject has official evidence. Retain it for academic history.');
-      }
+      if (room.departmentId !== command.value.departmentId) throw new ApiError(409, 'SUBJECT_DEPARTMENT_MISMATCH', 'Use the selected classroom department. Repair the classroom association first if it is incorrect.');
+      if (command.value.facultyIds.some(uid => !room.facultyIds.includes(uid))) throw new ApiError(409, 'SUBJECT_FACULTY_MISMATCH', 'Assign these faculty members to the classroom before assigning its subject.');
+      if (previous && (previous.data.classroomId !== command.value.classroomId || previous.data.departmentId && previous.data.departmentId !== command.value.departmentId)) throw new ApiError(409, 'ASSOCIATION_IMMUTABLE', 'Create a new subject rather than moving historical subject records.');
+      // Archival disables future use but retains the offering and all official history.
     });
   }
-  async configurationDirectory(actor: Principal, collection: 'departments' | 'classrooms' | 'subjects', input: PageQuery) {
-    const scope = await this.authorize(this.store, actor, ['administrator']), query = pageQuerySchema.parse(input);
-    const rows = await this.scoped(collection, scope, [], query.limit + 1, query.after), page = rows.slice(0, query.limit);
-    return configurationPageSchema.parse({ items: page.filter(row => String(row.data.name).toLowerCase().includes(query.search.toLowerCase())).map(row => ({ ...row.data, revision: row.data.revision ?? 0 })), nextCursor: rows.length > query.limit ? page.at(-1)?.id : null });
+  private directoryPage(rows: StoredRecord[], limit: number, scan: number, matches: (row: StoredRecord) => boolean) {
+    const items: StoredRecord[] = []; let visited = 0;
+    for (const row of rows.slice(0, scan)) { visited++; if (matches(row)) items.push(row); if (items.length >= limit) break; }
+    return { items, nextCursor: visited < rows.length ? rows[visited - 1]?.id ?? null : null };
+  }
+  private async relationName(reader: AcademicReader, collection: string, id: unknown, scope: string) {
+    if (typeof id !== 'string' || !idSchema.safeParse(id).success) return undefined;
+    const row = await reader.get(`${collection}/${id}`);
+    return row?.data.institutionId === scope && typeof row.data.name === 'string' ? row.data.name : undefined;
+  }
+  private async configurationLabels(row: StoredRecord, scope: string) {
+    const departmentName = await this.relationName(this.store, 'departments', row.data.departmentId, scope), classroomName = await this.relationName(this.store, 'classrooms', row.data.classroomId, scope);
+    const teacherNames: string[] = [];
+    for (const uid of Array.isArray(row.data.facultyIds) ? row.data.facultyIds.slice(0,30) : []) {
+      if (typeof uid !== 'string' || !idSchema.safeParse(uid).success) continue;
+      const profile = userSchema.safeParse((await this.store.get(`users/${uid}`))?.data);
+      if (profile.success && profile.data.institutionId === scope && profile.data.role === 'faculty') teacherNames.push(profile.data.displayName);
+    }
+    return { ...row.data, revision: row.data.revision ?? 0, departmentName, classroomName, teacherNames };
+  }
+  async configurationDirectory(actor: Principal, collection: 'departments' | 'classrooms' | 'subjects', input: z.infer<typeof administrativeDirectoryQuerySchema>) {
+    const scope = await this.authorize(this.store, actor, ['administrator']), query = administrativeDirectoryQuerySchema.parse(input);
+    const scan = query.search || query.departmentId || query.classroomId || query.status ? 200 : query.limit, rows = await this.scoped(collection, scope, [], scan + 1, query.after);
+    const selected = this.directoryPage(rows, query.limit, scan, row => (!query.status || row.data.status === query.status) && (!query.departmentId || row.data.departmentId === query.departmentId) && (!query.classroomId || row.data.classroomId === query.classroomId) && String(row.data.name).toLowerCase().includes(query.search.toLowerCase()));
+    return configurationPageSchema.parse({ items: await Promise.all(selected.items.map(row => this.configurationLabels(row, scope))), nextCursor: selected.nextCursor });
+  }
+  async configurationRecord(actor: Principal, collection: 'departments' | 'classrooms' | 'subjects', id: string) {
+    const scope = await this.authorize(this.store, actor, ['administrator']), row = await this.store.get(`${collection}/${idSchema.parse(id)}`);
+    if (!row || row.data.id !== id || row.data.institutionId !== scope) throw unavailable();
+    return configurationPageSchema.shape.items.element.parse(await this.configurationLabels(row, scope));
   }
   async users(actor: Principal, input: z.infer<typeof userDirectoryQuerySchema>) {
     const scope = await this.authorize(this.store, actor, ['administrator']), query = userDirectoryQuerySchema.parse(input);
     const filters: StoreFilter[] = [];
     if (query.role) filters.push(equal('role', query.role));
     if (query.status) filters.push(equal('status', query.status));
-    const rows = await this.scoped('users', scope, filters, query.limit + 1, query.after), page = rows.slice(0, query.limit);
-    return userDirectorySchema.parse({ items: page.map(row => userSchema.parse(row.data)).filter(row => row.displayName.toLowerCase().includes(query.search.toLowerCase())).map(row => ({ id: row.id, displayName: row.displayName, role: row.role, status: row.status })), nextCursor: rows.length > query.limit ? page.at(-1)?.id : null });
+    const scan = query.search || query.departmentId || query.classroomId ? 200 : query.limit;
+    const rows = await this.scoped('users', scope, filters, scan + 1, query.after), memberships = new Map<string, string[]>();
+    if (query.classroomId) {
+      await this.classroom(this.store, actor, scope, query.classroomId);
+      const enrolled = await this.scoped('enrollments', scope, [equal('classroomId', query.classroomId), equal('status', 'active')], 1001);
+      if (enrolled.length > 1000) throw new ApiError(422, 'SCOPE_TOO_LARGE', 'Narrow this classroom before filtering its directory.');
+      for (const row of enrolled) memberships.set(String(row.data.studentId), [query.classroomId]);
+    }
+    const selected = this.directoryPage(rows, query.limit, scan, row => (!query.departmentId || row.data.departmentId === query.departmentId) && (!query.classroomId || memberships.has(row.id)) && [row.data.displayName, row.data.institutionIdentifier, row.data.email].some(value => typeof value === 'string' && value.toLowerCase().includes(query.search.toLowerCase())));
+    const items = await Promise.all(selected.items.map(async row => {
+      const profile = userSchema.parse(row.data), departmentName = await this.relationName(this.store, 'departments', profile.departmentId, scope), classroomNames: string[] = [], teachingAssignments: string[] = [];
+      const relations = profile.role === 'student' ? await this.scoped('enrollments', scope, [equal('studentId', profile.id), equal('status', 'active')], 101) : profile.role === 'faculty' ? await this.scoped('subjects', scope, [{ field: 'facultyIds', op: 'array-contains', value: profile.id }, equal('status', 'active')], 101) : [];
+      for (const relation of relations.slice(0,100)) {
+        const room = await this.store.get(`classrooms/${idSchema.parse(relation.data.classroomId)}`);
+        if (room?.data.institutionId !== scope) continue;
+        const label = `${String(room.data.name)}${room.data.section ? ' · ' + String(room.data.section) : ''}`;
+        if (profile.role === 'student') classroomNames.push(label);
+        else if (Array.isArray(room.data.facultyIds) && room.data.facultyIds.includes(profile.id)) teachingAssignments.push(`${label} — ${String(relation.data.name)}`);
+      }
+      return { id: profile.id, displayName: profile.displayName, role: profile.role, status: profile.status, email: profile.email, institutionIdentifier: profile.institutionIdentifier, departmentId: profile.departmentId, departmentName, classroomNames, teachingAssignments, relationshipsLimited: relations.length > 100, onboarding: profile.onboarding, passwordChangeRequired: profile.passwordChangeRequired };
+    }));
+    return userDirectorySchema.parse({ items, nextCursor: selected.nextCursor });
   }
+  async addOffering(actor: Principal, sourceId: string, raw: z.infer<typeof offeringWriteSchema>, context: WriteContext) {
+    const command = offeringWriteSchema.parse(raw); sourceId = idSchema.parse(sourceId);
+    return this.store.transaction(async tx => {
+      const scope = await this.authorize(tx, actor, ['administrator']), key = recordKey(scope, actor.uid, command.operationId), fingerprint = recordKey(sourceId, JSON.stringify(command)), previous = await tx.get(`academicOperations/${key}`);
+      if (previous) return this.replay(previous, fingerprint);
+      const source = subjectRecordSchema.safeParse((await tx.get(`subjects/${sourceId}`))?.data), room = await this.classroom(tx, actor, scope, command.classroomId);
+      if (!source.success || source.data.id !== sourceId || source.data.institutionId !== scope || source.data.status !== 'active') throw unavailable();
+      if ((source.data.revision ?? 0) !== command.expectedRevision) throw conflict();
+      const definitionId = source.data.definitionId ?? sourceId, definition = subjectRecordSchema.safeParse((await tx.get(`subjects/${definitionId}`))?.data);
+      if (!definition.success || definition.data.institutionId !== scope) throw unavailable();
+      const id = recordKey(scope, 'offering', definitionId, room.id), existing = await tx.get(`subjects/${id}`);
+      if (existing || definition.data.classroomId === room.id) throw new ApiError(409, 'OFFERING_EXISTS', 'This subject already has an offering in the selected classroom. Manage its teaching assignment instead.');
+      const at = new Date().toISOString(), invalidate = await this.evidenceInvalidation(tx, scope, [], [room.id], at), result = { id, revision: 0, replayed: false };
+      const offering = subjectRecordSchema.parse({ ...definition.data, id, definitionId, status: 'active', classroomId: room.id, departmentId: room.departmentId, facultyIds: [], revision: 0, createdAt: at, updatedAt: at });
+      context.signal.throwIfAborted(); invalidate(); tx.create(`subjects/${id}`, offering);
+      tx.create(`academicOperations/${key}`, { institutionId: scope, actorId: actor.uid, fingerprint, ...result, createdAt: at });
+      this.audit(tx, scope, actor, key, 'subject.offering_created', 'subject', id, context, at, ['definitionId','classroomId']); return result;
+    });
+  }
+  async deleteConfiguration(actor: Principal, collection: 'departments' | 'classrooms' | 'subjects' | 'enrollments', id: string, raw: z.infer<typeof adminDeleteSchema>, context: WriteContext) {
+    id = idSchema.parse(id); const command = adminDeleteSchema.parse(raw);
+    return this.store.transaction(async tx => {
+      const scope = await this.authorize(tx, actor, ['administrator']), key = recordKey(scope, actor.uid, command.operationId), fingerprint = recordKey('delete', collection, id, JSON.stringify(command)), previous = await tx.get(`academicOperations/${key}`);
+      if (previous) { if (previous.data.fingerprint !== fingerprint) throw conflict(); return adminDeleteResultSchema.parse({ id, state: 'deleted', replayed: true }); }
+      const row = await tx.get(`${collection}/${id}`);
+      if (!row || row.data.institutionId !== scope || row.data.id !== id) throw unavailable();
+      if (Number(row.data.revision ?? 0) !== command.expectedRevision) throw conflict();
+      const label = collection === 'enrollments' ? 'DELETE' : row.data.name;
+      if (command.confirmation !== label) throw new ApiError(400, 'DELETE_CONFIRMATION', 'The typed confirmation must match the displayed record name.');
+      if (collection === 'enrollments') {
+        for (const name of ['attendanceRecords','assessmentAttempts','academicSupportNotes']) {
+          const records = await tx.query({ collection: name, filters: [equal('institutionId', scope), equal('studentId', String(row.data.studentId)), equal('classroomId', String(row.data.classroomId))], limit: 1 });
+          if (records.length) throw new ApiError(409, 'DELETE_HISTORY', 'Enrollment has protected academic history. Use Completed or Withdrawn instead; the student account is preserved.');
+        }
+        const sessions = await tx.query({ collection: 'attendanceSessions', filters: [equal('institutionId', scope), equal('classroomId', String(row.data.classroomId))], limit: 1 });
+        if (sessions.length) throw new ApiError(409, 'DELETE_HISTORY', 'This classroom has attendance history. Withdraw or complete the enrollment instead.');
+      } else await assertUnused(tx, scope, collection, id);
+      let uniquePath: string | null = null;
+      if (typeof row.data.code === 'string' && !row.data.definitionId) { const path = `academicUniqueCodes/${recordKey(scope, collection, row.data.code)}`, unique = await tx.get(path); if (unique?.data.institutionId === scope && unique.data.targetId === id) uniquePath = path; }
+      const at = new Date().toISOString(), rooms = collection === 'classrooms' ? [id] : typeof row.data.classroomId === 'string' ? [row.data.classroomId] : [], students = collection === 'enrollments' ? [String(row.data.studentId)] : [], invalidate = await this.evidenceInvalidation(tx, scope, students, rooms, at);
+      context.signal.throwIfAborted(); invalidate(); tx.delete(`${collection}/${id}`); if (uniquePath) tx.delete(uniquePath);
+      tx.create(`academicOperations/${key}`, { institutionId: scope, actorId: actor.uid, fingerprint, state: 'deleted', id, createdAt: at });
+      this.audit(tx, scope, actor, key, `${collection}.deleted`, collection, id, context, at, []);
+      return adminDeleteResultSchema.parse({ id, state: 'deleted', replayed: false });
+    });
+  }
+  async assignTeaching(actor: Principal, raw: z.infer<typeof teachingAssignmentSchema>, context: WriteContext) {
+    const command = teachingAssignmentSchema.parse(raw);
+    return this.store.transaction(async tx => {
+      const scope = await this.authorize(tx, actor, ['administrator']), key = recordKey(scope, actor.uid, command.operationId), fingerprint = recordKey(JSON.stringify(command)), operation = await tx.get(`academicOperations/${key}`);
+      if (operation) return this.replay(operation, fingerprint);
+      const room = await this.classroom(tx, actor, scope, command.classroomId), subjectRow = await tx.get(`subjects/${command.subjectId}`), faculty = userSchema.safeParse((await tx.get(`users/${command.facultyId}`))?.data);
+      const subject = subjectRecordSchema.safeParse(subjectRow?.data);
+      if (!subject.success || subject.data.id !== command.subjectId || subject.data.institutionId !== scope || subject.data.status !== 'active' || subject.data.classroomId !== room.id || subject.data.departmentId !== room.departmentId || !faculty.success || faculty.data.id !== command.facultyId || faculty.data.role !== 'faculty' || faculty.data.status !== 'active' || faculty.data.institutionId !== scope) throw unavailable();
+      if ((room.revision ?? 0) !== command.expectedClassroomRevision || (subject.data.revision ?? 0) !== command.expectedSubjectRevision) throw conflict();
+      const roomFaculty = command.assigned ? [...new Set([...room.facultyIds, command.facultyId])] : room.facultyIds;
+      const subjectFaculty = command.assigned ? [...new Set([...subject.data.facultyIds, command.facultyId])] : subject.data.facultyIds.filter(uid => uid !== command.facultyId);
+      if (roomFaculty.length > 30 || subjectFaculty.length > 30) throw new ApiError(409, 'ASSIGNMENT_CAPACITY', 'Faculty assignment capacity reached.');
+      const at = new Date().toISOString(), invalidate = await this.evidenceInvalidation(tx, scope, [], [room.id], at), result = { id: subject.data.id, revision: (subject.data.revision ?? 0) + 1, replayed: false };
+      context.signal.throwIfAborted(); invalidate();
+      tx.set(`classrooms/${room.id}`, { ...room, facultyIds: roomFaculty, revision: (room.revision ?? 0) + 1, updatedAt: at });
+      tx.set(`subjects/${subject.data.id}`, { ...subject.data, facultyIds: subjectFaculty, revision: result.revision, updatedAt: at });
+      tx.create(`academicOperations/${key}`, { institutionId: scope, actorId: actor.uid, fingerprint, ...result, createdAt: at });
+      this.audit(tx, scope, actor, key, 'teaching.assignment_updated', 'subject', subject.data.id, context, at, ['facultyIds']); return result;
+    });
+  }
+
   async saveEnrollment(actor: Principal, input: z.infer<typeof enrollmentWriteSchema>, context: WriteContext) {
     const command = enrollmentWriteSchema.parse(input), now = new Date().toISOString();
     return this.store.transaction(async tx => {
       const scope = await this.authorize(tx, actor, ['administrator']);
-      await this.classroom(tx, actor, scope, command.classroomId);
+      const targetRoom = await this.classroom(tx, actor, scope, command.classroomId);
       const profile = await tx.get(`users/${command.studentId}`);
-      if (profile?.data.institutionId !== scope || profile.data.role !== 'student' || profile.data.status !== 'active') throw unavailable();
+      if (profile?.data.institutionId !== scope || profile.data.role !== 'student' || profile.data.status !== 'active' || profile.data.departmentId && profile.data.departmentId !== targetRoom.departmentId) throw unavailable();
       const operationKey = recordKey(scope, actor.uid, command.operationId), fingerprint = recordKey(JSON.stringify(command));
       const operation = await tx.get(`academicOperations/${operationKey}`);
       if (operation) return this.replay(operation, fingerprint);
@@ -549,7 +697,7 @@ export class CommandCenterRepository {
     await this.classroom(this.store, actor, scope, classroomId);
     const query = pageQuerySchema.parse(input), rows = await this.scoped('enrollments', scope, [equal('classroomId', classroomId)], query.limit + 1, query.after);
     const page = rows.slice(0, query.limit);
-    return enrollmentPageSchema.parse({ items: page.map(row => ({ ...row.data, revision: row.data.revision ?? 0 })), nextCursor: rows.length > query.limit ? page.at(-1)?.id : null });
+    return enrollmentPageSchema.parse({ items: await Promise.all(page.map(async row => { const profile = userSchema.safeParse((await this.store.get(`users/${idSchema.parse(row.data.studentId)}`))?.data); return { ...row.data, studentName: profile.success && profile.data.institutionId === scope ? profile.data.displayName : 'Unavailable student', revision: row.data.revision ?? 0 }; })), nextCursor: rows.length > query.limit ? page.at(-1)?.id : null });
   }
   private async studentInClass(reader: AcademicReader, scope: string, classroomId: string, studentId: string) {
     studentId = idSchema.parse(studentId);
@@ -604,7 +752,7 @@ export class CommandCenterRepository {
       const studentAttendance = attendance.filter(r => r.studentId === student.id), studentResults = visibleResults.filter(r => r.studentId === student.id), completed = new Set(studentResults.map(r => r.assessmentId)).size;
       const source = [...studentAttendance, ...studentResults, ...assessments];
       const snapshot = calculateIntelligence(academicOverviewSchema.parse({ calculatedAt: at, source: 'persisted_records', truncated: limited, attendance: attendanceMetrics(studentAttendance), attendanceRecords: studentAttendance, subjects: roster.subjects, assessments, results: studentResults, goals: [], topicMastery: [], completion: { completed, total: assessments.length, percentage: assessments.length ? completed / assessments.length * 100 : null }, evidenceIds: source.map(r => r.id), freshness: source.map(r => r.updatedAt).sort().at(-1) ?? null, missing: [] }), policy, at);
-      return { id: student.id, displayName: student.displayName, attendance: snapshot.attendance.percentage, performance: weighted(studentResults), category: snapshot.category, evidenceComplete: !limited && snapshot.supportIndex !== null, signals: snapshot.signals.map(s => ({ type: s.type, subjectId: s.subjectId })) };
+      return { id: student.id, displayName: student.displayName, attendance: snapshot.attendance.percentage, performance: weighted(studentResults), category: snapshot.category, evidenceComplete: !limited && snapshot.supportIndex !== null, signals: snapshot.signals.map(s => ({ type: s.type, subjectId: s.subjectId })), forecast: forecastRisk(snapshot, policy) };
     });
     const published = assessments.filter(a => a.status === 'published' || a.status === 'closed');
     const pendingGrades = published.reduce((n, a) => n + Math.max(0, roster.students.length - visibleResults.filter(r => r.assessmentId === a.id && r.status === 'graded').length), 0);
