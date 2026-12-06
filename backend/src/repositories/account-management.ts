@@ -33,7 +33,7 @@ export class AccountManagementRepository {
       if (command.confirmation !== (target.data.email ?? target.data.displayName)) throw new ApiError(400, 'DELETE_CONFIRMATION', 'Type the exact displayed account email or name to confirm permanent deletion.');
       if (target.data.deletionOperation && target.data.deletionOperation !== id || lock && Number(lock.data.until) > Date.now()) throw new ApiError(409, 'ACCOUNT_OPERATION_BUSY', 'Another account operation is active. Resume the saved deletion reference.');
       if (target.data.provisioningOperation) { const provisioning = await tx.get(`accountProvisioning/${target.data.provisioningOperation}`); if (provisioning?.data.state !== 'completed') throw new ApiError(409, 'PROVISIONING_INCOMPLETE', 'Resolve the existing provisioning operation before deleting this account.'); }
-      await assertUnused(tx, scope, 'users', uid);
+      await assertUnused(tx, scope, 'users', uid, { recoveryRequired: target.data.deletionOperation === id });
       context.signal.throwIfAborted();
       tx.set(path, { uid, institutionId: scope, ownerId: actor.uid, state: 'deleting', operationId: command.operationId });
       tx.set(`users/${uid}`, { ...target.data, status: 'suspended', deletionOperation: id, sessionAfter: Math.floor(Date.now()/1000)+1, updatedAt: new Date().toISOString() }); return true;
@@ -50,7 +50,7 @@ export class AccountManagementRepository {
         const scope = await administrator(tx), row = await tx.get(path), current = userSchema.safeParse((await tx.get(`users/${uid}`))?.data);
         if (row?.data.state === 'deleted') return;
         if (!current.success || current.data.deletionOperation !== id || current.data.institutionId !== scope || current.data.status !== 'suspended' || !['student','faculty'].includes(current.data.role)) throw new ApiError(409, 'ACCOUNT_DELETE_CONFLICT', 'Saved deletion requires reconciliation.');
-        await assertUnused(tx, scope, 'users', uid);
+        await assertUnused(tx, scope, 'users', uid, { recoveryRequired: true });
         const identifierPath = current.data.institutionIdentifier ? `accountIdentifiers/${hash(scope, current.data.institutionIdentifier)}` : null, identifier = identifierPath ? await tx.get(identifierPath) : null;
         context.signal.throwIfAborted();
         if (identifierPath && identifier?.data.uid === uid) tx.set(identifierPath, { ...identifier.data, state: 'released' });
@@ -58,10 +58,10 @@ export class AccountManagementRepository {
         tx.create(`auditLogs/${id}`, { institutionId: scope, actorId: actor.uid, action: 'account.deleted', targetType: 'user', targetId: uid, result: 'success', createdAt: new Date().toISOString(), requestId: context.requestId, fields: [] });
       });
       return adminDeleteResultSchema.parse({ id: uid, state: 'deleted', replayed: false });
-    } catch {
+    } catch (error) {
       const row = await this.store.get(path);
       if (row?.data.state === 'deleted') return adminDeleteResultSchema.parse({ id: uid, state: 'deleted', replayed: true });
-      throw new ApiError(503, 'ACCOUNT_DELETE_INCOMPLETE', 'Deletion is incomplete. The account remains restricted; retry this SAME saved operation. Auth and Firestore cannot commit atomically. No academic history was deleted.');
+      throw new ApiError(503, 'ACCOUNT_DELETE_INCOMPLETE', 'Deletion is incomplete. The account remains restricted; retry this SAME saved operation. Auth and Firestore cannot commit atomically. No academic history was deleted.', error instanceof ApiError ? error.deletion : undefined, { cause: error });
     }
   }
   async apply(actor: Principal, uid: string, operationId: string, command: { status: 'active' | 'suspended' } | { temporaryPassword: string }, context: WriteContext) {

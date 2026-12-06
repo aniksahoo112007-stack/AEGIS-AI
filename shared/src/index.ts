@@ -118,3 +118,5 @@ export interface ExecutionEvent {
 }
 
 export * from './ai-gateway.js';
+
+export * from './deletion.js';

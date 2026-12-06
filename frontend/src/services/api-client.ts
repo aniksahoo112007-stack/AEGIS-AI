@@ -1,7 +1,8 @@
+import { deletionDetailsSchema, type DeletionDetails } from '@aegis/shared';
 import { z } from 'zod';
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string, public retryAfterMs = 0) { super(message); }
+  constructor(public status: number, public code: string, message: string, public retryAfterMs = 0, public deletion?: DeletionDetails) { super(message); }
 }
 export function parseRetryAfter(value: string | null, now = Date.now()): number {
   if (!value) return 0;
@@ -15,7 +16,7 @@ export interface ClientConfig {
   signOut(user: ClientUser): Promise<void>; fetch?: typeof fetch; timeoutMs?: number;
 }
 interface RequestOptions { signal?: AbortSignal; patch?: unknown }
-const errorSchema = z.object({ success: z.literal(false), error: z.object({ code: z.string(), message: z.string() }), requestId: z.string() });
+const errorSchema = z.object({ success: z.literal(false), error: z.object({ code: z.string(), message: z.string(), deletion: deletionDetailsSchema.optional() }), requestId: z.string() });
 
 function withSignal<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -90,7 +91,7 @@ export function createApiClient(config: ClientConfig) {
         signal.throwIfAborted(); assertSession();
         if (!response.ok) {
           const parsed = errorSchema.safeParse(body);
-          const failure = new ApiError(response.status, parsed.success ? parsed.data.error.code : response.status === 429 ? 'RATE_LIMITED' : 'API_ERROR', parsed.success ? parsed.data.error.message : response.status === 429 ? 'Too many requests. Please wait before trying again.' : 'This request could not be completed.', retryAfter);
+          const failure = new ApiError(response.status, parsed.success ? parsed.data.error.code : response.status === 429 ? 'RATE_LIMITED' : 'API_ERROR', parsed.success ? parsed.data.error.message : response.status === 429 ? 'Too many requests. Please wait before trying again.' : 'This request could not be completed.', retryAfter, path.endsWith('/delete') && parsed.success ? parsed.data.error.deletion : undefined);
           if (response.status === 401 && attempt === 0 && ['CLAIMS_STALE', 'AUTH_INVALID'].includes(failure.code)) continue;
           if (response.status === 401) { assertSession(); await config.signOut(user); }
           throw failure;

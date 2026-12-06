@@ -96,7 +96,7 @@ export function createApp({ env, verifyToken, users, academics, commandCenter, p
     if (error instanceof SyntaxError && 'body' in error) safe = new ApiError(400, 'INVALID_JSON', 'The request body is not valid JSON.');
     if (typeof error === 'object' && error !== null && 'type' in error && error.type === 'entity.too.large') safe = new ApiError(413, 'BODY_TOO_LARGE', 'The request body is too large.');
     logger.warn({ requestId: req.requestId, code: safe.code, internalCode: errorCode(error), status: safe.status }, 'request failed');
-    res.status(safe.status).json({ success: false, error: { code: safe.code, message: safe.message }, requestId: req.requestId });
+    res.status(safe.status).json({ success: false, error: { code: safe.code, message: safe.message, ...(safe.deletion ? { deletion: safe.deletion } : {}) }, requestId: req.requestId });
   };
   app.use(errors);
   return app;

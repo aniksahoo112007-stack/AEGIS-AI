@@ -631,14 +631,7 @@ export class CommandCenterRepository {
       if (Number(row.data.revision ?? 0) !== command.expectedRevision) throw conflict();
       const label = collection === 'enrollments' ? 'DELETE' : row.data.name;
       if (command.confirmation !== label) throw new ApiError(400, 'DELETE_CONFIRMATION', 'The typed confirmation must match the displayed record name.');
-      if (collection === 'enrollments') {
-        for (const name of ['attendanceRecords','assessmentAttempts','academicSupportNotes']) {
-          const records = await tx.query({ collection: name, filters: [equal('institutionId', scope), equal('studentId', String(row.data.studentId)), equal('classroomId', String(row.data.classroomId))], limit: 1 });
-          if (records.length) throw new ApiError(409, 'DELETE_HISTORY', 'Enrollment has protected academic history. Use Completed or Withdrawn instead; the student account is preserved.');
-        }
-        const sessions = await tx.query({ collection: 'attendanceSessions', filters: [equal('institutionId', scope), equal('classroomId', String(row.data.classroomId))], limit: 1 });
-        if (sessions.length) throw new ApiError(409, 'DELETE_HISTORY', 'This classroom has attendance history. Withdraw or complete the enrollment instead.');
-      } else await assertUnused(tx, scope, collection, id);
+      await assertUnused(tx, scope, collection, id, collection === 'enrollments' ? { enrollment: { studentId: idSchema.parse(row.data.studentId), classroomId: idSchema.parse(row.data.classroomId) } } : {});
       let uniquePath: string | null = null;
       if (typeof row.data.code === 'string' && !row.data.definitionId) { const path = `academicUniqueCodes/${recordKey(scope, collection, row.data.code)}`, unique = await tx.get(path); if (unique?.data.institutionId === scope && unique.data.targetId === id) uniquePath = path; }
       const at = new Date().toISOString(), rooms = collection === 'classrooms' ? [id] : typeof row.data.classroomId === 'string' ? [row.data.classroomId] : [], students = collection === 'enrollments' ? [String(row.data.studentId)] : [], invalidate = await this.evidenceInvalidation(tx, scope, students, rooms, at);

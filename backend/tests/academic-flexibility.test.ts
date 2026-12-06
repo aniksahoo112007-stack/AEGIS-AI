@@ -53,6 +53,28 @@ describe('academic flexibility and guarded deletion, synthetic memory only', () 
     await f.center.deleteConfiguration(f.actor, 'enrollments', 'unused', { ...command, operationId: randomUUID(), confirmation: 'DELETE' }, f.context());
     expect(f.store.records.has('users/learner')).toBe(true); expect(f.store.records.has('enrollments/unused')).toBe(false);
   });
+  it('rejects a removable enrollment before Auth dispatch, then allows a new account deletion after explicit removal', async () => {
+    const f = fixture(), uid = 'learner'; let removals = 0;
+    f.store.records.set(`users/${uid}`, { ...f.actor.profile, id: uid, role: 'student', email: 'learner@example.test' });
+    f.store.records.set('enrollments/unused', { id: 'unused', institutionId: 'institution', classroomId: 'one', studentId: uid, status: 'active', revision: 0 });
+    const identity: AccountIdentity = { get: async id => removals ? null : { uid: id, email: 'learner@example.test', disabled: false, claims: { role: 'student', institutionId: 'institution' } }, create: async () => {}, setClaims: async () => {}, enable: async () => {}, passwordSetup: async () => '', setDisabled: async () => {}, revoke: async () => {}, remove: async () => { removals++; } };
+    const service = new AccountManagementRepository(f.store, identity), first = { operationId: randomUUID(), expectedRevision: 0, confirmation: 'learner@example.test' };
+    await expect(service.deleteAccount(f.actor, uid, first, f.context())).rejects.toMatchObject({ code: 'DELETE_DEPENDENCIES', deletion: { recoveryRequired: false, dependencies: [expect.objectContaining({ category: 'Classroom enrollments', kind: 'relationship', count: 1 })] } });
+    expect(removals).toBe(0); expect(f.store.records.get(`users/${uid}`)?.status).toBe('active');
+    await f.center.deleteConfiguration(f.actor, 'enrollments', 'unused', { operationId: randomUUID(), expectedRevision: 0, confirmation: 'DELETE' }, f.context());
+    expect(f.store.records.has(`users/${uid}`)).toBe(true);
+    const next = { ...first, operationId: randomUUID() };
+    expect(await service.deleteAccount(f.actor, uid, next, f.context())).toMatchObject({ state: 'deleted' });
+    expect(await service.deleteAccount(f.actor, uid, next, f.context())).toMatchObject({ replayed: true }); expect(removals).toBe(1);
+  });
+  it("deletes an unused enrollment despite another student's session in the same classroom", async () => {
+    const f = fixture();
+    f.store.records.set('enrollments/unused', { id: 'unused', institutionId: 'institution', classroomId: 'one', studentId: 'new-student', status: 'active', revision: 0 });
+    const historicalSession = { institutionId: 'institution', classroomId: 'one', records: [{ studentId: 'previous-student', status: 'present' }] };
+    f.store.records.set('attendanceSessions/earlier', historicalSession);
+    expect(await f.center.deleteConfiguration(f.actor, 'enrollments', 'unused', { operationId: randomUUID(), expectedRevision: 0, confirmation: 'DELETE' }, f.context())).toMatchObject({ state: 'deleted' });
+    expect(f.store.records.get('attendanceSessions/earlier')).toEqual(historicalSession);
+  });
   it('recovers a failed Auth deletion on the same operation, protects administrators and prevents Restore mid-deletion', async () => {
     const f = fixture(); let exists = true, fail = true, removes = 0;
     const identity: AccountIdentity = { get: async uid => exists ? { uid, email: 'teacher@example.test', disabled: false, claims: { role: 'faculty', institutionId: 'institution' } } : null, create: async () => {}, setClaims: async () => {}, enable: async () => {}, passwordSetup: async () => '', setDisabled: async () => {}, revoke: async () => {}, remove: async () => { removes++; if (fail) throw new Error('Synthetic outage'); exists = false; } };
