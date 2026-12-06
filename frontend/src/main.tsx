@@ -8,9 +8,24 @@ import { AuthProvider } from './providers/AuthProvider';
 import { ThemeProvider } from './providers/ThemeProvider';
 import { ErrorBoundary } from './components/States';
 import { ToastProvider } from './components/Toasts';
-import './styles.css';
-import './intelligence.css';
+import './styles/aegis-ui.css';
 import './agents.css';
-import './glass.css';
+
 const queryClient = createQueryClient();
-createRoot(document.getElementById('root')!).render(<StrictMode><ErrorBoundary><ThemeProvider><MotionConfig reducedMotion="user"><QueryClientProvider client={queryClient}><AuthProvider><ToastProvider><Router/></ToastProvider></AuthProvider></QueryClientProvider></MotionConfig></ThemeProvider></ErrorBoundary></StrictMode>);
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <ErrorBoundary>
+      <ThemeProvider>
+        <MotionConfig reducedMotion="user">
+          <QueryClientProvider client={queryClient}>
+            <AuthProvider>
+              <ToastProvider>
+                <Router />
+              </ToastProvider>
+            </AuthProvider>
+          </QueryClientProvider>
+        </MotionConfig>
+      </ThemeProvider>
+    </ErrorBoundary>
+  </StrictMode>,
+);

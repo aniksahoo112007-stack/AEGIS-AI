@@ -6,7 +6,6 @@ import { ArrowUpRight, FlaskConical, RotateCcw, Scale } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../providers/AuthProvider';
 import { AcademicFrame, EvidenceChart, RecordTable, percent } from '../components/AcademicUI';
-import '../predictive.css';
 
 type AttendanceForecast = ReturnType<typeof forecastAttendance>;
 type PerformanceForecast = ReturnType<typeof forecastPerformance>;
