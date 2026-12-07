@@ -1,6 +1,6 @@
 import { offeringWriteSchema, adminDeleteSchema } from '@aegis/shared';
 import { administrativeDirectoryQuerySchema, teachingAssignmentSchema } from '@aegis/shared';
-import { institutionSettingsWriteSchema } from '@aegis/shared';
+import { institutionSettingsWriteSchema, governanceReviewSchema } from '@aegis/shared';
 import { Router, type RequestHandler } from 'express';
 import { agentWorkflowRoutes } from './agent-workflows.js';
 import { z } from 'zod';
@@ -54,6 +54,7 @@ export function commandCenterRoutes(repository: CommandCenterRepository) {
   router.get('/faculty/classrooms/:classroomId/support-notes', requireRole('faculty'), handle(request => repository.notes(principalOf(request), parse(idSchema, request.params.classroomId), parse(pageQuerySchema, request.query))));
   router.patch('/faculty/support-notes/:id', requireRole('faculty'), handle(request => repository.saveSupportNote(principalOf(request), parse(idSchema, request.params.id), parse(supportNoteWriteSchema, request.body), { requestId: request.requestId, signal: request.requestSignal })));
   router.get('/admin/institution', requireRole('administrator'), handle(request => { parse(z.strictObject({}), request.query); return repository.institutionSettings(principalOf(request)); }));
+  router.patch('/admin/institution/data-governance', requireRole('administrator'), handle(request => repository.requestDataGovernance(principalOf(request), parse(governanceReviewSchema, request.body), { requestId: request.requestId, signal: request.requestSignal })));
   router.patch('/admin/institution', requireRole('administrator'), handle(request => repository.saveInstitution(principalOf(request), parse(institutionSettingsWriteSchema, request.body), { requestId: request.requestId, signal: request.requestSignal })));
   router.get('/admin/academics/overview', requireRole('administrator'), handle(request => repository.institutionOverview(principalOf(request))));
   router.get('/admin/classrooms', requireRole('administrator'), handle(request => repository.classrooms(principalOf(request), parse(pageQuerySchema, request.query))));

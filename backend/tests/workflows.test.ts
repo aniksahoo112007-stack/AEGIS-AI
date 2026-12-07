@@ -106,7 +106,9 @@ describe('Phase 04 bounded orchestration', () => {
   it('does not fall back to mock when Gemini quota is exhausted', async () => {
     const transport = vi.fn(async () => { throw new ProviderError('AI_QUOTA_EXHAUSTED', true, 60000); });
     const provider = new GeminiAIProvider({ model: 'configured-model', retries: 1, timeoutMs: 1000 }, transport);
-    const f = workflowFixture(provider, { AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'test-only-not-a-real-key', GEMINI_MODEL: 'configured-model' });
+    const f = workflowFixture(provider, { AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'test-only-not-a-real-key', GEMINI_MODEL: 'configured-model', AI_SYNTHETIC_INSTITUTIONS: 'institution-a' });
+    // Supported emulator governance still requires an explicit synthetic institution allowlist.
+    expect(await f.repository.configuration(f.student)).toMatchObject({ governance: { classification: 'synthetic_demo', externalAIEligible: true, globalPolicy: 'synthetic_only' } });
     const run = await f.repository.start(f.student, f.request(), f.context()); await f.repository.settle(run.id);
     expect((await f.repository.detail(f.student, run.id)).run).toMatchObject({ status: 'failed', providerMode: 'gemini', error: { code: 'AI_QUOTA_EXHAUSTED' } }); expect(transport).toHaveBeenCalledTimes(1);
   });
@@ -180,14 +182,18 @@ describe('Phase 04 bounded orchestration', () => {
   });
   it('accounts for actual failed transports without inventing token usage', async () => {
     const provider = new GeminiAIProvider({ model: 'configured-model', retries: 0, timeoutMs: 1000 }, async () => { throw new ProviderError('AI_PROVIDER_ERROR', false); });
-    const f = workflowFixture(provider, { AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'synthetic-only', GEMINI_MODEL: 'configured-model' });
+    const f = workflowFixture(provider, { AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'synthetic-only', GEMINI_MODEL: 'configured-model', AI_SYNTHETIC_INSTITUTIONS: 'institution-a' });
+    // Supported emulator governance still requires an explicit synthetic institution allowlist.
+    expect(await f.repository.configuration(f.student)).toMatchObject({ governance: { classification: 'synthetic_demo', externalAIEligible: true, globalPolicy: 'synthetic_only' } });
     const run = await f.repository.start(f.student, f.request(), f.context()); await f.repository.settle(run.id);
     expect((await f.repository.detail(f.student, run.id)).run.usage).toMatchObject({ modelAttempts: 1, reportedTotalTokens: null, usageComplete: false });
   });
   it('preserves the shared transport budget across Diagnostic and Recovery', async () => {
     const mock = new MockAIProvider(), transport = vi.fn<GeminiTransport>(async (_model, input) => (await mock.generate(input)).output);
     const provider = new GeminiAIProvider({ model: 'configured-model', retries: 1, timeoutMs: 1000 }, transport);
-    const f = workflowFixture(provider, { AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'synthetic-only', GEMINI_MODEL: 'configured-model' });
+    const f = workflowFixture(provider, { AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'synthetic-only', GEMINI_MODEL: 'configured-model', AI_SYNTHETIC_INSTITUTIONS: 'institution-a' });
+    // Supported emulator governance still requires an explicit synthetic institution allowlist.
+    expect(await f.repository.configuration(f.student)).toMatchObject({ governance: { classification: 'synthetic_demo', externalAIEligible: true, globalPolicy: 'synthetic_only' } });
     const run = await f.repository.start(f.student, f.request('recovery_plan'), f.context()); await f.repository.settle(run.id);
     const saved = (await f.repository.detail(f.student, run.id)).run;
     expect(saved.status).toBe('awaiting_approval'); expect(saved.selectedAgents).toEqual(['guardian', 'diagnostic', 'recovery']);

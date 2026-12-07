@@ -6,9 +6,9 @@ export type MailKind = 'welcome' | 'verification' | 'password_reset' | 'security
 export class MailDeliveryError extends ApiError {
   constructor(status: number, public retryAfterMs: number, public knownRejected: boolean) { super(status, 'EMAIL_REQUEST_REJECTED', 'Email request was not confirmed. Review sender, quota and approval before an explicit resend.'); }
 }
-export interface MailTransport { send(input: { recipient: string; name: string; subject: string; html: string; text: string; idempotencyKey: string }, signal: AbortSignal): Promise<{ messageId: string }> }
+export interface MailTransport { send(input: { recipient: string; name: string; subject: string; html: string; text: string; idempotencyKey: string; authorization?: { recipient: string; uid: string; institutionId: string } }, signal: AbortSignal): Promise<{ messageId: string }> }
 export interface AccountEmailActions {
-  identity(uid: string): Promise<{ email: string | null; verified: boolean; disabled: boolean }>;
+  identity(uid: string): Promise<{ uid: string; email: string | null; verified: boolean; disabled: boolean; claims: Record<string, unknown> }>;
   verifiedUid(email: string): Promise<string | null>;
   action(kind: 'verification' | 'password_reset', email: string): Promise<string>;
 }
@@ -20,7 +20,7 @@ export function accountEmailTemplate(kind: MailKind, name: string, url: string) 
 }
 export function brevoTransport(env: Env): MailTransport {
   return { send: async (input, signal) => {
-    if (!env.EMAIL_ENABLED || !env.EMAIL_LIVE_APPROVED || env.FIREBASE_MODE !== 'production' || !env.FIREBASE_CLOUD_APPROVED || !env.BREVO_API_KEY || !env.BREVO_SENDER_EMAIL || !env.EMAIL_APPROVED_RECIPIENTS.split(',').map(v => v.trim().toLowerCase()).includes(input.recipient.toLowerCase())) throw new ApiError(503, 'EMAIL_NOT_APPROVED', 'Email delivery is not configured and approved for this recipient. No delivery is claimed.');
+    if (!env.EMAIL_ENABLED || !env.EMAIL_LIVE_APPROVED || env.FIREBASE_MODE !== 'production' || !env.FIREBASE_CLOUD_APPROVED || !env.BREVO_API_KEY || !env.BREVO_SENDER_EMAIL || (!env.EMAIL_APPROVED_RECIPIENTS.split(',').map(v => v.trim().toLowerCase()).includes(input.recipient.toLowerCase()) && !(input.authorization?.recipient === input.recipient && input.authorization.uid && input.authorization.institutionId))) throw new ApiError(503, 'EMAIL_NOT_APPROVED', 'Email delivery is not configured and approved for this recipient. No delivery is claimed.');
     const response = await fetch('https://api.brevo.com/v3/smtp/email', { method: 'POST', headers: { 'Content-Type': 'application/json', accept: 'application/json', 'api-key': env.BREVO_API_KEY }, body: JSON.stringify({ sender: { name: env.BREVO_SENDER_NAME, email: env.BREVO_SENDER_EMAIL }, to: [{ email: input.recipient, name: input.name }], subject: input.subject, htmlContent: input.html, textContent: input.text, headers: { IdempotencyKey: input.idempotencyKey } }), signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]), redirect: 'error' });
     if (!response.ok) { const value = response.headers.get('Retry-After'), seconds = value ? Number(value) : Number.NaN, delay = Number.isFinite(seconds) ? seconds * 1000 : value ? Date.parse(value) - Date.now() : 0; await response.body?.cancel(); throw new MailDeliveryError(response.status === 429 ? 429 : 503, Number.isFinite(delay) ? Math.max(60000, delay) : 60000, response.status < 500); }
     const raw = await response.text(); if (raw.length > 16000) throw new Error('Unconfirmed email response');
@@ -29,7 +29,7 @@ export function brevoTransport(env: Env): MailTransport {
 }
 export function firebaseEmailActions(env: Env, auth: Auth): AccountEmailActions {
   return {
-    identity: async uid => { const user = await auth.getUser(uid); return { email: user.email ?? null, verified: user.emailVerified, disabled: user.disabled }; },
+    identity: async uid => { const user = await auth.getUser(uid); return { uid: user.uid, email: user.email ?? null, verified: user.emailVerified, disabled: user.disabled, claims: z.record(z.string(), z.unknown()).parse(user.customClaims ?? {}) }; },
     verifiedUid: async email => { try { const user = await auth.getUserByEmail(email); return user.emailVerified && !user.disabled ? user.uid : null; } catch { return null; } },
     action: async (kind, email) => {
       const source = new URL(kind === 'verification' ? await auth.generateEmailVerificationLink(email) : await auth.generatePasswordResetLink(email));

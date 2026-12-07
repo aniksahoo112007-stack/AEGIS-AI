@@ -196,9 +196,7 @@ export default function Landing() {
               authorized APIs. Personal goals never penalize an institutional support index, and no autonomous academic
               or external actions are enabled.
             </p>
-            <Link className="button secondary small" to="/register">
-              Create a Student account <ArrowRight size={15} />
-            </Link>
+
           </div>
           <div>
             <h3>Google Cloud &amp; Firebase foundation</h3>

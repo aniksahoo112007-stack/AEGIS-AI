@@ -21,6 +21,7 @@ export function authenticate(verify: TokenVerifier, users: UserRepository): Requ
         throw new ApiError(503, 'AUTH_UNAVAILABLE', 'Authentication is temporarily unavailable. Try again shortly.');
       }
       if (!token.uid || !Number.isFinite(token.exp) || token.exp * 1000 <= Date.now()) throw new ApiError(401, 'AUTH_INVALID', 'Your session has expired. Sign in again.');
+      if (token.firebase.sign_in_provider !== 'password') throw new ApiError(403, 'SIGN_IN_PROVIDER_DENIED', 'Use the institution-issued email/password account.');
       req.requestSignal.throwIfAborted();
       const profile = await users.ensure(token);
       if (profile.id !== token.uid) throw new ApiError(403, 'SCOPE_MISMATCH', 'This profile is unavailable.');

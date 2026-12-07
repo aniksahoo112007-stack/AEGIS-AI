@@ -1,3 +1,4 @@
+import { institutionGovernance, recordSynthetic, authorizeWorkflowEvidence, assertDataClass } from '../services/institution-governance.js';
 import { toolInputFailure, ToolInputValidationError } from '../agents/tool-validation.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -25,12 +26,13 @@ interface Dependencies {
   twin(actor: Principal, selection?: WorkflowStart['selection']): Promise<z.infer<typeof twinResponseSchema>>;
 }
 const runRecordSchema = workflowRunSchema.extend({
+  synthetic: z.boolean().optional(),
   institutionId: id, ownerId: id, studentId: id, requestId: z.string().max(128).optional(), command: workflowStartSchema, requestHash: z.string(), dedupeKey: z.string(),
   access: z.object({ institutionId: id, studentId: id, classroomId: id.nullable(), subjectId: id.nullable(), subjectIds: z.array(id).max(100), guards: z.array(z.object({ path: z.string(), stamp: z.string() })).max(12) }),
 });
 type RunRecord = z.infer<typeof runRecordSchema>;
-const proposalRecordSchema = proposalSchema.extend({ institutionId: id, ownerId: id, evidenceFingerprint: z.string(), command: workflowStartSchema, access: runRecordSchema.shape.access });
-const practiceRecordSchema = z.object({ id, runId: id, institutionId: id, ownerId: id, studentId: id, topic: z.string(), difficulty: z.string(), questions: z.array(z.object({ id, prompt: z.string() })).min(1).max(3), providerMode: providerIdSchema, submitted: z.boolean(), createdAt: z.string(), evidenceFingerprint: z.string(), command: workflowStartSchema, access: runRecordSchema.shape.access });
+const proposalRecordSchema = proposalSchema.extend({ synthetic: z.boolean().optional(), institutionId: id, ownerId: id, evidenceFingerprint: z.string(), command: workflowStartSchema, access: runRecordSchema.shape.access });
+const practiceRecordSchema = z.object({ synthetic: z.boolean().optional(), id, runId: id, institutionId: id, ownerId: id, studentId: id, topic: z.string(), difficulty: z.string(), questions: z.array(z.object({ id, prompt: z.string() })).min(1).max(3), providerMode: providerIdSchema, submitted: z.boolean(), createdAt: z.string(), evidenceFingerprint: z.string(), command: workflowStartSchema, access: runRecordSchema.shape.access });
 const leaseSchema = z.object({ runId: id, expiresAt: z.number() });
 const budgetSchema = z.object({ leases: z.array(leaseSchema).max(20).default([]), starts: z.array(z.number()).max(20).default([]) });
 const recoverableEvaluation = new Set(['AI_TIMEOUT', 'AI_NETWORK_ERROR', 'AI_PROVIDER_UNAVAILABLE', 'AI_ALL_PROVIDERS_UNAVAILABLE', 'AI_OUTPUT_VALIDATION_FAILED', 'AI_INVALID_OUTPUT', 'AI_BUDGET_EXHAUSTED', 'AI_WORKFLOW_EXPIRED']);
@@ -144,13 +146,13 @@ export class WorkflowRepository {
       if (userLeases.length >= 2 || globalLeases.length >= this.env.AI_WORKFLOW_CONCURRENCY) throw new ApiError(429, 'AI_BUSY', 'The active workflow limit has been reached. Retry after an existing run finishes.');
       if (starts.length >= this.env.AI_WORKFLOW_REQUESTS_PER_MINUTE) throw new ApiError(429, 'AI_RATE_LIMITED', 'The workflow request budget is exhausted. Wait one minute before starting another run.');
       const evidenceGroups = this.groups(twin, command);
-      const run = runRecordSchema.parse({ id: runId, scope, workflow: command.workflow, status: 'queued', providerMode: 'deterministic', model: null, createdAt: at, startedAt: null, completedAt: null, leaseExpiresAt: new Date(expiresAt).toISOString(), evidenceFingerprint: twin.fingerprint, evidenceIds: [...new Set(evidenceGroups.flatMap(g => g.sourceIds))].slice(0, 50), evidenceGroups, selectedAgents: ['guardian'], eventCount: 0, usage: zeroUsage, result: null, error: null, institutionId: access.institutionId, ownerId: actor.uid, studentId: access.studentId, requestId: context.requestId, command, access, requestHash, dedupeKey });
+      const run = runRecordSchema.parse({ id: runId, synthetic: await recordSynthetic(tx, this.env, access.institutionId), scope, workflow: command.workflow, status: 'queued', providerMode: 'deterministic', model: null, createdAt: at, startedAt: null, completedAt: null, leaseExpiresAt: new Date(expiresAt).toISOString(), evidenceFingerprint: twin.fingerprint, evidenceIds: [...new Set(evidenceGroups.flatMap(g => g.sourceIds))].slice(0, 50), evidenceGroups, selectedAgents: ['guardian'], eventCount: 0, usage: zeroUsage, result: null, error: null, institutionId: access.institutionId, ownerId: actor.uid, studentId: access.studentId, requestId: context.requestId, command, access, requestHash, dedupeKey });
       context.signal.throwIfAborted();
       tx.create(`agentWorkflowRuns/${runId}`, record(run));
       if (command.workflow === 'practice_evaluation') {
         if (recoveredAttempt) tx.set(`agentPracticeAttempts/${command.practiceId}`, record({ ...recoveredAttempt, runId, status: 'grading', evaluation: null, evaluationRuns: [...evaluationRuns, runId] }));
-        else tx.create(`agentPracticeAttempts/${command.practiceId}`, record({ institutionId: access.institutionId, ownerId: actor.uid, runId, practiceId: command.practiceId, status: 'grading', responseHash: hash(command.responses), responses: command.responses, createdAt: at, evaluation: null, evaluationRuns: [runId] }));
-        tx.create(`agentPracticeEvaluationRuns/${runId}`, { runId, practiceId: command.practiceId, institutionId: access.institutionId, ownerId: actor.uid, previousRunId: recovery?.previousRunId ?? null, createdAt: at });
+        else tx.create(`agentPracticeAttempts/${command.practiceId}`, record({ synthetic: run.synthetic, institutionId: access.institutionId, ownerId: actor.uid, runId, practiceId: command.practiceId, status: 'grading', responseHash: hash(command.responses), responses: command.responses, createdAt: at, evaluation: null, evaluationRuns: [runId] }));
+        tx.create(`agentPracticeEvaluationRuns/${runId}`, { runId, synthetic: run.synthetic ?? false, practiceId: command.practiceId, institutionId: access.institutionId, ownerId: actor.uid, previousRunId: recovery?.previousRunId ?? null, createdAt: at });
       }
       tx.create(`agentWorkflowIdempotency/${operationKey}`, { institutionId: access.institutionId, actorId: actor.uid, requestHash, runId, createdAt: at });
       tx.set(`agentActiveRequests/${dedupeKey}`, { institutionId: access.institutionId, runId, expiresAt });
@@ -168,18 +170,19 @@ export class WorkflowRepository {
   }
   async settle(runId: string) { await this.jobs.get(runId); }
   async configuration(actor: Principal) {
-    await this.dependencies.authorize(this.store, actor, ['student', 'faculty']);
-    const metadata = this.provider.describe?.(), synthetic = actor.profile.synthetic && this.env.AI_SYNTHETIC_INSTITUTIONS.split(',').map(value => value.trim()).includes(actor.institutionId ?? '');
+    const institutionId = await this.dependencies.authorize(this.store, actor, ['student', 'faculty']);
+    const metadata = this.provider.describe?.(), governance = await institutionGovernance(this.store, this.env, institutionId);
+    const currentProfile = await this.store.get(`users/${actor.uid}`), classified = currentProfile?.data.synthetic === (governance.classification === 'synthetic_demo');
     const unavailableReasons: string[] = [];
     const candidates = metadata?.providers.filter(provider => this.env.AI_PROVIDER === 'auto' ? metadata.priority.includes(provider.id) : provider.id === this.env.AI_PROVIDER) ?? [];
     const routingReady = this.env.AI_PROVIDER === 'mock' || candidates.some(provider => {
       if (!provider.enabled || !provider.configured || !provider.approved || !provider.models.some(model => model.structured !== 'none' && (model.freeEligible || !this.env.AI_FREE_ONLY && this.env.AI_ALLOW_PAID))) { unavailableReasons.push(`${provider.id}: review server configuration, approval, cost eligibility and structured capability.`); return false; }
-      if (provider.id !== 'local' && !synthetic && this.env.AI_DATA_POLICY !== 'institutional_approved') { unavailableReasons.push("External AI is not approved for this account's academic data. An administrator must approve the data policy or explicitly designate a synthetic demo institution."); return false; }
+      if (provider.id !== 'local' && (!governance.externalAIEligible || !classified)) { unavailableReasons.push('External AI is not approved for this account under current institutional and server policies.', ...governance.blockers, ...(!classified ? ['The account classification does not match its institutional policy. Trusted reconciliation is required; records are never automatically reclassified.'] : [])); return false; }
       if (!(provider.probeEligible ?? ['configured_untested', 'healthy', 'degraded', 'recovering'].includes(provider.state))) { unavailableReasons.push(provider.lastFailure === 'AI_AUTH_ERROR' ? `${provider.id}: credentials are quarantined after an authentication failure. An operator must review server credentials/configuration; waiting for cooldown alone cannot clear this protection.` : `${provider.id}: the circuit currently blocks inference. Retry after its cooldown; successful diagnostics are not a readiness prerequisite.`); return false; }
       return true;
     });
     if (!routingReady && !candidates.length) unavailableReasons.push('No provider is selected by the current server routing configuration. An administrator must review the selected mode and provider order.');
-    return agentConfigurationSchema.parse({ provider: this.env.AI_PROVIDER, model: metadata?.providers.find(value => value.id === this.env.AI_PROVIDER)?.models[0]?.id ?? (this.env.AI_PROVIDER === 'gemini' ? this.env.GEMINI_MODEL ?? null : null), enabled: this.enabled(), routingReady, unavailableReasons: routingReady ? [] : [...new Set(unavailableReasons)].slice(0, 10), maxCalls: this.env.AI_WORKFLOW_MAX_CALLS, maxTools: this.env.AI_WORKFLOW_MAX_TOOLS, timeoutMs: this.env.AI_WORKFLOW_TIMEOUT_MS, maxConcurrentPerUser: 2 });
+    return agentConfigurationSchema.parse({ provider: this.env.AI_PROVIDER, model: metadata?.providers.find(value => value.id === this.env.AI_PROVIDER)?.models[0]?.id ?? (this.env.AI_PROVIDER === 'gemini' ? this.env.GEMINI_MODEL ?? null : null), enabled: this.enabled(), routingReady, governance, unavailableReasons: routingReady ? [] : [...new Set(unavailableReasons)].slice(0, 10), maxCalls: this.env.AI_WORKFLOW_MAX_CALLS, maxTools: this.env.AI_WORKFLOW_MAX_TOOLS, timeoutMs: this.env.AI_WORKFLOW_TIMEOUT_MS, maxConcurrentPerUser: 2 });
   }
 
   private audit(tx: AcademicTransaction, run: RunRecord, actor: Principal, action: string, key: string, requestId: string, at: string) {
@@ -291,6 +294,18 @@ export class WorkflowRepository {
     };
     const model = async (purpose: NonNullable<Parameters<AIProvider['generate']>[0]['purpose']>, practiceResponses?: Parameters<AIProvider['generate']>[0]['practiceResponses']) => {
       await check();
+      const external = !['mock', 'local'].includes(this.env.AI_PROVIDER);
+      const governance = external ? await authorizeWorkflowEvidence(this.store, this.env, actor.uid, initial.access, twin.snapshot, initial.evidenceGroups) : await institutionGovernance(this.store, this.env, initial.institutionId);
+      const checkPracticeData = async (synthetic: boolean) => {
+        if (external && purpose === 'evaluate' && initial.command.practiceId) {
+          for (const collection of ['agentPracticeDrafts', 'agentPracticeSecrets', 'agentPracticeAttempts']) {
+            const row = await this.store.get(`${collection}/${initial.command.practiceId}`);
+            assertDataClass(initial.institutionId, synthetic, row?.data);
+            if (row?.data.ownerId !== actor.uid || collection === 'agentPracticeAttempts' && (row.data.runId !== initial.id || row.data.status !== 'grading' || hash(row.data.responses) !== hash(initial.command.responses))) throw denied();
+          }
+        }
+      };
+      await checkPracticeData(governance.classification === 'synthetic_demo');
       let reserved = 0, reservedTokens = 0;
       await this.update(initial.id, run => {
         if (!active(run.status)) throw changed();
@@ -308,7 +323,7 @@ export class WorkflowRepository {
       const targetProfile = await this.store.get(`users/${initial.studentId}`);
       const protectedValues = [...new Set([actor.profile.email, actor.profile.displayName, initial.scope?.student, targetProfile?.data.email].filter((value): value is string => typeof value === 'string' && value.length >= 3 && value.length <= 320))];
       let response: AIResult;
-      try { response = await this.provider.generate({ protectedValues, dataClass: actor.profile.synthetic && this.env.AI_SYNTHETIC_INSTITUTIONS.split(',').map(v => v.trim()).includes(initial.institutionId) ? 'synthetic' : 'institutional', institutionId: initial.institutionId, subjectRef: initial.studentId, requestScope: initial.id, purpose,
+      try { response = await this.provider.generate({ protectedValues, dataClass: governance.classification === 'synthetic_demo' ? 'synthetic' : 'institutional', institutionId: initial.institutionId, subjectRef: initial.studentId, requestScope: initial.id, purpose,
         evidence: initial.evidenceGroups.map(e => ({ id: e.id, metric: e.metric, value: e.value, kind: e.kind, subjectAlias: e.subjectAlias, observedAt: e.observedAt })), topic: initial.command.topic, difficulty: initial.command.difficulty,
         goals: actor.role === 'student' ? twin.snapshot.goals.filter(g => g.status === 'active').slice(0, 10).map(g => ({ kind: g.kind, target: g.target, progress: g.progress })) : [],
         analysis: outputs.filter(o => o.agent === 'diagnostic').flatMap(o => o.findings).slice(0, 10),
@@ -316,6 +331,11 @@ export class WorkflowRepository {
       }, signal, { maxAttempts: Math.max(1, reserved), maxOutputTokens: Math.min(1800, reservedTokens), maxTotalOutputTokens: reservedTokens, deadlineAt: Date.parse(initial.leaseExpiresAt) - 5000 - this.env.AI_COMPLETION_RESERVE_MS, attemptOffset,
         onAttempt: async attempt => {
           await check();
+          if (attempt.state === 'started' && attempt.provider !== 'local') {
+            const current = await authorizeWorkflowEvidence(this.store, this.env, actor.uid, initial.access, twin.snapshot, initial.evidenceGroups);
+            await checkPracticeData(current.classification === 'synthetic_demo');
+            if (current.revision !== governance.revision || current.classification !== governance.classification) throw new ApiError(409, 'AI_GOVERNANCE_CHANGED', 'Institutional AI authorization changed. Review current policy before starting a fresh workflow.');
+          }
           await this.update(initial.id, run => {
             if (!active(run.status)) throw changed();
             const previous = run.providerAttempts.find(value => value.id === attempt.id), fresh = !previous;
@@ -441,10 +461,10 @@ export class WorkflowRepository {
       const secrets = evaluation && practiceId ? await tx.get(`agentPracticeSecrets/${practiceId}`) : null;
       const attempt = evaluation && practiceId ? await tx.get(`agentPracticeAttempts/${practiceId}`) : null;
       if (evaluation && (!practice || !secrets || secrets.data.ownerId !== actor.uid || secrets.data.institutionId !== run.institutionId || attempt?.data.runId !== run.id)) throw denied();
-      if (proposed && proposalId) tx.create(`agentProposals/${proposalId}`, record({ ...proposalSchema.parse({ id: proposalId, runId: run.id, kind: proposed.kind, studentId: run.studentId, subjectId: access.subjectId, classroomId: access.classroomId, objective: proposed.output.summary, tasks: proposed.output.tasks, evidenceIds: proposed.output.evidenceIds, assumptions: ['Voluntary advisory draft based on the cited evidence snapshot. No external action or official academic write is authorized.'], status: 'awaiting_review', revision: 0, createdAt: at, decidedAt: null, providerMode: run.providerMode === 'deterministic' ? 'mock' : run.providerMode }), institutionId: run.institutionId, ownerId: run.ownerId, evidenceFingerprint: run.evidenceFingerprint, command: run.command, access: run.access }));
+      if (proposed && proposalId) tx.create(`agentProposals/${proposalId}`, record({ ...proposalSchema.parse({ id: proposalId, runId: run.id, kind: proposed.kind, studentId: run.studentId, subjectId: access.subjectId, classroomId: access.classroomId, objective: proposed.output.summary, tasks: proposed.output.tasks, evidenceIds: proposed.output.evidenceIds, assumptions: ['Voluntary advisory draft based on the cited evidence snapshot. No external action or official academic write is authorized.'], status: 'awaiting_review', revision: 0, createdAt: at, decidedAt: null, providerMode: run.providerMode === 'deterministic' ? 'mock' : run.providerMode }), synthetic: run.synthetic, institutionId: run.institutionId, ownerId: run.ownerId, evidenceFingerprint: run.evidenceFingerprint, command: run.command, access: run.access }));
       if (questions && practiceId) {
-        tx.create(`agentPracticeDrafts/${practiceId}`, record({ id: practiceId, runId: run.id, institutionId: run.institutionId, ownerId: run.ownerId, studentId: run.studentId, topic: run.command.topic, difficulty: run.command.difficulty, questions: questions.map((q, index) => ({ id: `question-${index + 1}`, prompt: q.prompt })), providerMode: run.providerMode, submitted: false, createdAt: at, evidenceFingerprint: run.evidenceFingerprint, command: run.command, access: run.access }));
-        tx.create(`agentPracticeSecrets/${practiceId}`, record({ institutionId: run.institutionId, ownerId: run.ownerId, questions: questions.map((q, index) => ({ ...q, id: `question-${index + 1}` })) }));
+        tx.create(`agentPracticeDrafts/${practiceId}`, record({ id: practiceId, synthetic: run.synthetic, runId: run.id, institutionId: run.institutionId, ownerId: run.ownerId, studentId: run.studentId, topic: run.command.topic, difficulty: run.command.difficulty, questions: questions.map((q, index) => ({ id: `question-${index + 1}`, prompt: q.prompt })), providerMode: run.providerMode, submitted: false, createdAt: at, evidenceFingerprint: run.evidenceFingerprint, command: run.command, access: run.access }));
+        tx.create(`agentPracticeSecrets/${practiceId}`, record({ synthetic: run.synthetic, institutionId: run.institutionId, ownerId: run.ownerId, questions: questions.map((q, index) => ({ ...q, id: `question-${index + 1}` })) }));
       }
       if (evaluation && practiceId && practice && secrets && attempt) {
         const questions = z.array(z.object({ id, prompt: z.string(), referenceAnswer: z.string(), rubric: z.string() })).max(3).parse(secrets.data.questions);
@@ -505,7 +525,7 @@ export class WorkflowRepository {
       const updated = { ...current, status, revision: current.revision + 1, decidedAt: at };
       context.signal.throwIfAborted();
       tx.set(`agentProposals/${proposalId}`, record(updated));
-      tx.create(`agentApprovalDecisions/${key}`, record({ institutionId: current.institutionId, actorId: actor.uid, proposalId, requestHash, decision: stale ? 'stale_cancelled' : command.decision, createdAt: at, sourceFingerprint: current.evidenceFingerprint }));
+      tx.create(`agentApprovalDecisions/${key}`, record({ synthetic: current.synthetic, institutionId: current.institutionId, actorId: actor.uid, proposalId, requestHash, decision: stale ? 'stale_cancelled' : command.decision, createdAt: at, sourceFingerprint: current.evidenceFingerprint }));
       tx.set(`agentWorkflowRuns/${run.id}`, record({ ...run, status: stale ? 'expired' : status === 'cancelled' ? 'cancelled' : 'completed', completedAt: at, eventCount: sequence, error: stale ? { code: 'AI_EVIDENCE_CHANGED', message: 'The stale proposal was cancelled; no action was approved.' } : null }));
       tx.create(`agentWorkflowEvents/${run.id}-${String(sequence).padStart(3, '0')}`, record({ id: `${run.id}-${String(sequence).padStart(3, '0')}`, sequence, at, type: stale ? 'workflow_expired' : status === 'cancelled' ? 'workflow_cancelled' : 'workflow_completed', agent: null, tool: null, message: stale ? 'Academic evidence changed; the proposal was cancelled without approval.' : `Authorized advisory decision recorded: ${status}. No external communication or official record change occurred.`, runId: run.id, institutionId: run.institutionId, ownerId: run.ownerId }));
       this.audit(tx, run, actor, `agent_approval.${stale ? 'stale_cancelled' : command.decision}`, key, context.requestId, at);

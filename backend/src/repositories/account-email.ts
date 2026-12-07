@@ -1,3 +1,4 @@
+import { authorizeEmailRecipient } from '../services/email-recipient.js';
 import { createHash } from 'node:crypto';
 import { accountEmailResultSchema, userSchema } from '@aegis/shared';
 import type { AcademicStore } from './academic-store.js';
@@ -10,8 +11,10 @@ const key = (...parts: string[]) => createHash('sha256').update(JSON.stringify(p
 export class AccountEmailRepository {
   constructor(private store: AcademicStore, private env: Env, private actions: AccountEmailActions, private transport: MailTransport) {}
   capability() { return { enabled: this.env.EMAIL_ENABLED, mode: this.env.FIREBASE_MODE, message: this.env.FIREBASE_MODE === 'emulator' ? 'Local verification uses a simulated app action. No production email delivery.' : this.env.EMAIL_ENABLED ? 'Approved transactional email requests are available. Acceptance does not confirm delivery.' : 'Transactional email is not configured. Contact your institution; no delivery is claimed.' }; }
-  async request(actor: Principal, uid: string, kind: MailKind, operationId: string, signal: AbortSignal) {
-    const owner = userSchema.parse((await this.store.get(`users/${actor.uid}`))?.data), target = userSchema.parse((await this.store.get(`users/${uid}`))?.data);
+  async request(actor: Principal, uid: string, kind: MailKind, operationId: string, signal: AbortSignal, automatic = false) {
+    const ownerRow = userSchema.safeParse((await this.store.get(`users/${actor.uid}`))?.data), targetRow = userSchema.safeParse((await this.store.get(`users/${uid}`))?.data);
+    if (!ownerRow.success || !targetRow.success) throw new ApiError(403, 'EMAIL_SCOPE_DENIED', 'This current account email action is unavailable.');
+    const owner = ownerRow.data, target = targetRow.data;
     const institution = owner.institutionId ? await this.store.get(`institutions/${owner.institutionId}`) : null;
     if (owner.institutionId && institution?.data.status !== 'active') throw new ApiError(403, 'EMAIL_SCOPE_DENIED', 'This institutional account action is unavailable.');
     if (owner.id !== actor.uid || target.id !== uid || owner.status !== 'active' || owner.passwordChangeRequired || owner.role !== actor.role || owner.institutionId !== actor.institutionId || target.status !== 'active' || (uid !== actor.uid && (actor.role !== 'administrator' || !actor.emailVerified || !actor.institutionId || target.institutionId !== actor.institutionId || kind !== 'welcome')) || kind === 'welcome' && actor.role !== 'administrator') throw new ApiError(403, 'EMAIL_SCOPE_DENIED', 'This account email action is unavailable.');
@@ -25,12 +28,15 @@ export class AccountEmailRepository {
       await this.store.transaction(async tx => { const id = key(uid, kind, operationId, 'local'), prior = await tx.get(`auditLogs/${id}`); if (!prior) tx.create(`auditLogs/${id}`, { institutionId: target.institutionId, actorId: actor.uid, action: 'account.email_verification_simulated', targetType: 'user', targetId: uid, result: 'local_simulation', createdAt: new Date().toISOString(), fields: [] }); });
       return accountEmailResultSchema.parse({ state: 'local_action', delivery: 'local_simulation', localUrl, message: 'Local verification simulation only. Open the AEGIS action page; no real email or ownership delivery is claimed.' });
     }
-    if (!this.env.EMAIL_ENABLED || !this.env.EMAIL_LIVE_APPROVED || !this.env.EMAIL_APPROVED_RECIPIENTS.split(',').map(v => v.trim().toLowerCase()).includes(target.email.toLowerCase())) throw new ApiError(503, 'EMAIL_NOT_APPROVED', 'Email is not configured and approved for this recipient. No email was requested.');
+    if (!this.env.EMAIL_ENABLED || !this.env.EMAIL_LIVE_APPROVED || !this.env.FIREBASE_CLOUD_APPROVED) throw new ApiError(503, 'EMAIL_NOT_APPROVED', 'Email is not configured and approved for this recipient. No email was requested.');
+    await authorizeEmailRecipient(this.store, this.env, target, identity);
     const id = key(uid, kind, operationId), path = `accountEmailOperations/${id}`, rate = `accountEmailLimits/${key(uid, kind)}`;
     const admitted = await this.store.transaction(async tx => {
       const previous = await tx.get(path), limit = await tx.get(rate), profile = userSchema.parse((await tx.get(`users/${uid}`))?.data), currentOwner = userSchema.parse((await tx.get(`users/${actor.uid}`))?.data), currentInstitution = actor.institutionId ? await tx.get(`institutions/${actor.institutionId}`) : null;
       if (currentOwner.id !== actor.uid || currentOwner.status !== 'active' || currentOwner.passwordChangeRequired || currentOwner.role !== actor.role || currentOwner.institutionId !== actor.institutionId || actor.institutionId && currentInstitution?.data.status !== 'active' || profile.id !== uid || profile.institutionId !== target.institutionId || profile.status !== 'active' || profile.email !== target.email) throw new ApiError(403, 'EMAIL_SCOPE_DENIED', 'Account state changed.');
+      await authorizeEmailRecipient(tx, this.env, profile, identity);
       if (previous) return previous.data.state === 'accepted' ? 'accepted' : previous.data.state === 'not_sent' ? 'not_sent' : 'existing';
+      if (automatic && limit) { signal.throwIfAborted(); tx.set(path, { uid, institutionId: target.institutionId, kind, state: 'covered', delivery: 'unconfirmed', createdAt: new Date().toISOString() }); return 'existing'; }
       if (limit && Number(limit.data.until) > Date.now()) throw new ApiError(429, 'EMAIL_COOLDOWN', 'Wait before another explicit email request. Existing account setup remains saved.');
       const count = limit && Number(limit.data.windowUntil) > Date.now() ? Number(limit.data.count) : 0;
       if (count >= 2) throw new ApiError(429, 'EMAIL_HOURLY_LIMIT', 'Two requests for this account action were admitted this hour. Contact your institution if mail is delayed.');
@@ -41,7 +47,10 @@ export class AccountEmailRepository {
     try {
       const url = kind === 'verification' || kind === 'password_reset' ? await this.actions.action(kind, target.email) : new URL('/login', this.env.APP_BASE_URL).href;
       const template = accountEmailTemplate(kind, target.displayName, url);
-      dispatched = true; const accepted = await this.transport.send({ recipient: target.email, name: target.displayName, ...template, idempotencyKey: id }, signal);
+      const current = userSchema.safeParse((await this.store.get(`users/${uid}`))?.data);
+      if (!current.success || current.data.email !== target.email || current.data.institutionId !== target.institutionId) throw new ApiError(403, 'EMAIL_SCOPE_DENIED', 'Account state changed before email dispatch.');
+      const managed = await authorizeEmailRecipient(this.store, this.env, current.data, await this.actions.identity(uid));
+      signal.throwIfAborted(); dispatched = true; const accepted = await this.transport.send({ recipient: target.email, name: target.displayName, ...template, idempotencyKey: id, ...(managed && target.institutionId ? { authorization: { recipient: target.email, uid, institutionId: target.institutionId } } : {}) }, signal);
       await this.store.transaction(async tx => { tx.set(path, { uid, institutionId: target.institutionId, kind, state: 'accepted', delivery: 'unconfirmed', messageId: accepted.messageId, createdAt: new Date().toISOString() }); tx.create(`auditLogs/${key(id,'accepted')}`, { institutionId: target.institutionId, actorId: actor.uid, action: 'account.email_request_accepted', targetType: 'user', targetId: uid, result: 'accepted_delivery_unconfirmed', createdAt: new Date().toISOString(), fields: [] }); });
       return accountEmailResultSchema.parse({ state: 'accepted', delivery: 'unconfirmed', message: 'Brevo accepted the email request. Delivery has not been verified.' });
     } catch (error) {
@@ -50,6 +59,13 @@ export class AccountEmailRepository {
       if (recorded) return accountEmailResultSchema.parse({ state: 'accepted', delivery: 'unconfirmed', message: 'Saved API acceptance was recovered. Delivery remains unconfirmed; no resend occurred.' });
       return accountEmailResultSchema.parse({ state: notSent ? 'not_sent' : 'unknown', delivery: notSent ? 'not_sent' : 'unconfirmed', retryAfterMs: delay, message: notSent ? 'No email acceptance was recorded. Review configuration and wait for the cooldown before an explicit resend.' : 'The email outcome is unconfirmed. No automatic resend occurred. Review sender/quota and the returned cooldown before an explicit resend; at most two requests per hour are admitted.' });
     }
+  }
+  async automaticVerification(actor: Principal, signal: AbortSignal) {
+    if (this.env.FIREBASE_MODE !== 'production') return accountEmailResultSchema.parse({ state: 'not_sent', delivery: 'not_sent', message: 'Automatic live email is disabled locally. Use Request verification link for the labelled local simulation.' });
+    const profile = userSchema.safeParse((await this.store.get(`users/${actor.uid}`))?.data);
+    if (!profile.success || !profile.data.email || profile.data.passwordChangeRequired) throw new ApiError(403, 'EMAIL_SCOPE_DENIED', 'Complete personal password setup before requesting verification.');
+    // Durable key is shared across logins, StrictMode and tabs; never a hidden resend.
+    return this.request(actor, actor.uid, 'verification', `automatic-verification-v1:${profile.data.email.toLowerCase()}`, signal, true);
   }
   async recovery(email: string, operationId: string, signal: AbortSignal) {
     if (this.env.FIREBASE_MODE !== 'production' || !this.env.EMAIL_ENABLED) throw new ApiError(503, 'RECOVERY_UNAVAILABLE', 'Email recovery is not configured. Contact the institution for a safe account recovery process.');

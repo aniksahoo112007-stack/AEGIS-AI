@@ -1,7 +1,8 @@
+import { recordSynthetic, institutionGovernance, governancePath } from '../services/institution-governance.js';
 import { assertUnused } from './deletion-dependencies.js';
 import { offeringWriteSchema, adminDeleteSchema, adminDeleteResultSchema } from '@aegis/shared';
 import { administrativeDirectoryQuerySchema, teachingAssignmentSchema } from '@aegis/shared';
-import { institutionSettingsSchema, institutionSettingsWriteSchema } from '@aegis/shared';
+import { institutionSettingsSchema, institutionSettingsWriteSchema, governanceReviewSchema, governanceReviewResultSchema, institutionDataPolicySchema } from '@aegis/shared';
 import { createHash } from 'node:crypto';
 import { AccountProvisioningRepository } from './account-provisioning.js';
 import type { AccountIdentity } from '../services/account-identity.js';
@@ -228,7 +229,7 @@ export class CommandCenterRepository {
         const enrollment = await tx.query({ collection: 'enrollments', filters: [equal('institutionId', scope), equal('studentId', actor.uid), equal('classroomId', String(subject.data.classroomId)), equal('status', 'active')], limit: 1 });
         if (!enrollment.length) throw unavailable();
       }
-      const goal = goalRecordSchema.parse({ ...parsed.goal, id: goalId, studentId: actor.uid, institutionId: scope, synthetic: this.env.FIREBASE_MODE === 'emulator', createdAt: previous?.data.createdAt ?? now, updatedAt: now, revision: revision + 1 });
+      const goal = goalRecordSchema.parse({ ...parsed.goal, id: goalId, studentId: actor.uid, institutionId: scope, synthetic: await recordSynthetic(tx, this.env, scope, previous?.data), createdAt: previous?.data.createdAt ?? now, updatedAt: now, revision: revision + 1 });
       const result = { id: goalId, revision: goal.revision, replayed: false };
       const invalidate = await this.evidenceInvalidation(tx, scope, [actor.uid], [], now);
       context.signal.throwIfAborted(); invalidate();
@@ -308,8 +309,11 @@ export class CommandCenterRepository {
       if (!previous && (enrolled.size !== parsed.records.length)) throw new ApiError(400, 'INCOMPLETE_ROSTER', 'Record a status for every enrolled student.');
       const profiles = await Promise.all(parsed.records.map(record => tx.get(`users/${record.studentId}`)));
       if (profiles.some(row => !row || row.data.institutionId !== scope || row.data.status !== 'active' || row.data.role !== 'student')) throw unavailable();
+      const previousRecords = await Promise.all(parsed.records.map(row => tx.get(`attendanceRecords/${recordKey(id, row.studentId)}`)));
+      if (previousRecords.some((row, index) => row && (row.data.institutionId !== scope || row.data.studentId !== parsed.records[index]?.studentId || row.data.subjectId !== parsed.subjectId || row.data.classroomId !== parsed.classroomId))) throw unavailable();
+      const recordClasses = new Map<string, boolean | undefined>(parsed.records.map((row, index) => [row.studentId, previousRecords[index]?.data.synthetic === true ? true : previousRecords[index] ? false : undefined]));
       const revision = (previous?.revision ?? -1) + 1;
-      const session = attendanceSessionSchema.parse({ id, institutionId: scope, synthetic: this.env.FIREBASE_MODE === 'emulator', createdAt: previous?.createdAt ?? now, updatedAt: now, classroomId: parsed.classroomId, subjectId: parsed.subjectId, date: parsed.date, session: parsed.session, records: parsed.records, recordedBy: actor.uid, revision });
+      const session = attendanceSessionSchema.parse({ id, institutionId: scope, synthetic: await recordSynthetic(tx, this.env, scope, previous), createdAt: previous?.createdAt ?? now, updatedAt: now, classroomId: parsed.classroomId, subjectId: parsed.subjectId, date: parsed.date, session: parsed.session, records: parsed.records, recordedBy: actor.uid, revision });
       const result = { id, revision, replayed: false };
       const invalidate = await this.evidenceInvalidation(tx, scope, parsed.records.map(r => r.studentId), [], now);
       context.signal.throwIfAborted(); invalidate();
@@ -317,7 +321,7 @@ export class CommandCenterRepository {
       if (previous) tx.create(`attendanceRevisions/${recordKey(id, String(previous.revision))}`, { ...previous, reason: parsed.reason, correctedAt: now, correctedBy: actor.uid, requestId: context.requestId });
       for (const row of parsed.records) {
         const recordId = recordKey(id, row.studentId);
-        tx.set(`attendanceRecords/${recordId}`, academicAttendanceSchema.parse({ id: recordId, institutionId: scope, synthetic: session.synthetic, studentId: row.studentId, classroomId: parsed.classroomId, subjectId: parsed.subjectId, date: parsed.date, status: row.status, recordedBy: actor.uid, createdAt: session.createdAt, updatedAt: now, sessionId: id, revision }));
+        tx.set(`attendanceRecords/${recordId}`, academicAttendanceSchema.parse({ id: recordId, institutionId: scope, synthetic: recordClasses.get(row.studentId) === undefined ? session.synthetic : recordClasses.get(row.studentId) === true, studentId: row.studentId, classroomId: parsed.classroomId, subjectId: parsed.subjectId, date: parsed.date, status: row.status, recordedBy: actor.uid, createdAt: session.createdAt, updatedAt: now, sessionId: id, revision }));
       }
       tx.create(`academicOperations/${operationKey}`, { institutionId: scope, actorId: actor.uid, fingerprint, ...result, createdAt: now });
       this.audit(tx, scope, actor, operationKey, previous ? 'attendance.corrected' : 'attendance.recorded', 'attendanceSession', id, context, now, ['records'], { recordCount: parsed.records.length, revision });
@@ -326,7 +330,27 @@ export class CommandCenterRepository {
   }
   async institutionSettings(actor: Principal) {
     const scope = await this.authorize(this.store, actor, ['administrator']), row = await this.store.get(`institutions/${scope}`);
-    return institutionSettingsSchema.parse({ id: scope, name: row?.data.name ?? '', status: row?.data.status, revision: row?.data.revision ?? 0 });
+    return institutionSettingsSchema.parse({ id: scope, name: row?.data.name ?? '', status: row?.data.status, revision: row?.data.revision ?? 0, governance: await institutionGovernance(this.store, this.env, scope) });
+  }
+  async requestDataGovernance(actor: Principal, raw: z.infer<typeof governanceReviewSchema>, context: WriteContext) {
+    const command = governanceReviewSchema.parse(raw);
+    return this.store.transaction(async tx => {
+      const scope = await this.authorize(tx, actor, ['administrator']), institution = await tx.get(`institutions/${scope}`), row = await tx.get(governancePath(scope));
+      const policy = row ? institutionDataPolicySchema.parse(row.data) : null, revision = policy?.revision ?? 0;
+      const key = recordKey(scope, actor.uid, command.operationId), path = `institutionGovernanceRequests/${key}`, previous = await tx.get(path), fingerprint = recordKey(JSON.stringify(command));
+      if (previous) { if (previous.data.fingerprint !== fingerprint) throw conflict(); return governanceReviewResultSchema.parse({ ...governanceReviewResultSchema.parse(previous.data.result), message: 'This policy operation was already recorded. Refresh current governance status; a later operator approval can supersede a previous protective block.' }); }
+      if (command.expectedRevision !== revision) throw conflict();
+      const at = new Date().toISOString(), blocked = command.requestedMode === 'protected';
+      const result = governanceReviewResultSchema.parse({ state: blocked ? 'blocked' : 'review_requested', revision: blocked && policy ? revision + 1 : revision, message: blocked ? 'External academic AI processing is blocked. Existing records and deterministic tools remain available.' : 'Review request saved. No classification or external AI permission was granted. A server-approved operator must independently review institutional authorization.' });
+      context.signal.throwIfAborted();
+      if (blocked) {
+        tx.set(`institutions/${scope}`, { ...institution?.data, externalAIBlocked: true });
+        if (policy) tx.set(governancePath(scope), { ...policy, externalAI: false, revision: result.revision, updatedAt: at });
+      }
+      tx.create(path, { institutionId: scope, actorId: actor.uid, fingerprint, requestedMode: command.requestedMode, createdAt: at, result });
+      this.audit(tx, scope, actor, key, blocked ? 'institution.ai_processing_blocked' : 'institution.ai_policy_review_requested', 'institution', scope, context, at, ['requestedMode']);
+      return result;
+    });
   }
   async saveInstitution(actor: Principal, raw: z.infer<typeof institutionSettingsWriteSchema>, context: WriteContext) {
     const command = institutionSettingsWriteSchema.parse(raw);
@@ -413,7 +437,7 @@ export class CommandCenterRepository {
       if (!validTransition) throw new ApiError(409, 'INVALID_ASSESSMENT_TRANSITION', 'Use draft → published → closed. Only draft assessments can be edited.');
       if (previous && previous.status !== 'draft' && (previous.title !== parsed.assessment.title || previous.maxScore !== parsed.assessment.maxScore || previous.dueAt !== parsed.assessment.dueAt)) throw new ApiError(400, 'ASSESSMENT_IMMUTABLE', 'Published assessment details cannot be changed.');
       const revision = (previous?.revision ?? -1) + 1;
-      const assessment = assessmentRecordSchema.parse({ ...parsed.assessment, ...{ id, institutionId: scope, createdAt: previous?.createdAt ?? now, updatedAt: now, synthetic: this.env.FIREBASE_MODE === 'emulator', createdBy: actor.uid, revision } });
+      const assessment = assessmentRecordSchema.parse({ ...parsed.assessment, ...{ id, institutionId: scope, createdAt: previous?.createdAt ?? now, updatedAt: now, synthetic: await recordSynthetic(tx, this.env, scope, previous), createdBy: actor.uid, revision } });
       const result = { id, revision, replayed: false };
       const invalidate = await this.evidenceInvalidation(tx, scope, [], [parsed.assessment.classroomId], now);
       context.signal.throwIfAborted(); invalidate(); tx.set(`assessments/${id}`, assessment);
@@ -438,6 +462,7 @@ export class CommandCenterRepository {
       if (enrollments.length > 100) throw new ApiError(422, 'CLASSROOM_TOO_LARGE', 'Grade at most 100 enrolled students in this workflow.');
       const enrolled = new Set(enrollments.map(value => String(value.data.studentId)));
       const writes: { path: string; data: z.infer<typeof resultRecordSchema>; previous: z.infer<typeof resultRecordSchema> | null }[] = [];
+      let newRecordClass: boolean | undefined;
       for (const mark of parsed.records) {
         if (!enrolled.has(mark.studentId)) throw unavailable();
         if (mark.score > source.maxScore) throw new ApiError(400, 'INVALID_MARKS', 'Marks cannot exceed the assessment maximum.');
@@ -450,7 +475,8 @@ export class CommandCenterRepository {
         if (previous ? mark.expectedRevision !== previous.revision : mark.expectedRevision !== undefined) throw conflict();
         if (previous && !parsed.reason) throw new ApiError(400, 'CORRECTION_REASON_REQUIRED', 'Provide a reason when correcting recorded marks.');
         const id = previous?.id ?? recordKey(scope, source.id, mark.studentId);
-        writes.push({ path: `assessmentAttempts/${id}`, previous, data: resultRecordSchema.parse({ id, institutionId: scope, createdAt: previous?.createdAt ?? now, updatedAt: now, synthetic: this.env.FIREBASE_MODE === 'emulator', studentId: mark.studentId, classroomId: source.classroomId, assessmentId: source.id, subjectId: source.subjectId, score: mark.score, maxScore: source.maxScore, feedback: mark.feedback, status: 'graded', gradedBy: actor.uid, revision: (previous?.revision ?? -1) + 1 }) });
+        const synthetic = previous?.synthetic ?? (newRecordClass ??= await recordSynthetic(tx, this.env, scope));
+        writes.push({ path: `assessmentAttempts/${id}`, previous, data: resultRecordSchema.parse({ id, institutionId: scope, createdAt: previous?.createdAt ?? now, updatedAt: now, synthetic, studentId: mark.studentId, classroomId: source.classroomId, assessmentId: source.id, subjectId: source.subjectId, score: mark.score, maxScore: source.maxScore, feedback: mark.feedback, status: 'graded', gradedBy: actor.uid, revision: (previous?.revision ?? -1) + 1 }) });
       }
       const result = { id: source.id, revision: source.revision, replayed: false };
       context.signal.throwIfAborted();
@@ -489,7 +515,7 @@ export class CommandCenterRepository {
         const legacy = await tx.query({ collection, filters: [equal('institutionId', scope), equal('code', command.value.code)], limit: 2 });
         if (legacy.some(row => row.id !== id && row.id !== (previous?.data.definitionId ?? id) && row.data.definitionId !== (previous?.data.definitionId ?? id))) throw new ApiError(409, 'CODE_EXISTS', 'This code already belongs to an institutional record.');
       }
-      const value = { ...command.value, ...(collection === 'subjects' && previous?.data.definitionId ? { definitionId: previous.data.definitionId } : {}), id, institutionId: scope, createdAt: previous?.data.createdAt ?? now, updatedAt: now, synthetic: this.env.FIREBASE_MODE === 'emulator', revision: revision + 1 };
+      const value = { ...command.value, ...(collection === 'subjects' && previous?.data.definitionId ? { definitionId: previous.data.definitionId } : {}), id, institutionId: scope, createdAt: previous?.data.createdAt ?? now, updatedAt: now, synthetic: await recordSynthetic(tx, this.env, scope, previous?.data), revision: revision + 1 };
       const result = { id, revision: revision + 1, replayed: false };
       const changedClassrooms = collection === 'classrooms' ? [id] : collection === 'subjects' && typeof command.value.classroomId === 'string' ? [command.value.classroomId] : [];
       const invalidate = await this.evidenceInvalidation(tx, scope, [], changedClassrooms, now);
@@ -677,9 +703,10 @@ export class CommandCenterRepository {
       const previous = existing[0], revision = previous ? Number(previous.data.revision ?? 0) : -1;
       if (previous ? command.expectedRevision !== revision : command.expectedRevision !== undefined) throw conflict();
       const id = previous?.id ?? recordKey(scope, command.classroomId, command.studentId), result = { id, revision: revision + 1, replayed: false };
+      const synthetic = await recordSynthetic(tx, this.env, scope, previous?.data);
       const invalidate = await this.evidenceInvalidation(tx, scope, [command.studentId], [], now);
       context.signal.throwIfAborted(); invalidate();
-      tx.set(`enrollments/${id}`, { id, institutionId: scope, classroomId: command.classroomId, studentId: command.studentId, status: command.status, createdAt: previous?.data.createdAt ?? now, updatedAt: now, synthetic: this.env.FIREBASE_MODE === 'emulator', revision: revision + 1 });
+      tx.set(`enrollments/${id}`, { id, institutionId: scope, classroomId: command.classroomId, studentId: command.studentId, status: command.status, createdAt: previous?.data.createdAt ?? now, updatedAt: now, synthetic, revision: revision + 1 });
       tx.create(`academicOperations/${operationKey}`, { institutionId: scope, actorId: actor.uid, fingerprint, ...result, createdAt: now });
       this.audit(tx, scope, actor, operationKey, 'enrollment.updated', 'enrollment', id, context, now, ['classroomId', 'studentId', 'status']);
       return result;
@@ -776,7 +803,7 @@ export class CommandCenterRepository {
       if (previous && (previous.institutionId !== scope || previous.facultyId !== actor.uid || previous.studentId !== command.value.studentId || previous.classroomId !== command.value.classroomId || previous.subjectId !== command.value.subjectId)) throw unavailable();
       if (previous ? command.expectedRevision !== previous.revision : command.expectedRevision !== undefined) throw conflict();
       const revision = (previous?.revision ?? -1) + 1, result = { id, revision, replayed: false };
-      const value = supportNoteSchema.parse({ ...command.value, id, institutionId: scope, facultyId: actor.uid, visibility: 'author_private', synthetic: this.env.FIREBASE_MODE === 'emulator', createdAt: previous?.createdAt ?? now, updatedAt: now, revision });
+      const value = supportNoteSchema.parse({ ...command.value, id, institutionId: scope, facultyId: actor.uid, visibility: 'author_private', synthetic: await recordSynthetic(tx, this.env, scope, previous), createdAt: previous?.createdAt ?? now, updatedAt: now, revision });
       context.signal.throwIfAborted(); tx.set(`academicSupportNotes/${id}`, value);
       tx.create(`academicOperations/${operationKey}`, { institutionId: scope, actorId: actor.uid, fingerprint, ...result, createdAt: now });
       this.audit(tx, scope, actor, operationKey, 'support_note.saved', 'academicSupportNote', id, context, now, ['observation', 'recommendedAction', 'followUpDate', 'status']);

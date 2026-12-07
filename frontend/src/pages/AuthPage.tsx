@@ -1,25 +1,16 @@
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
-import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  GoogleAuthProvider,
-  updateProfile,
-} from 'firebase/auth';
+import { signInWithEmailAndPassword } from 'firebase/auth';
 import { z } from 'zod';
-import { useQueryClient } from '@tanstack/react-query';
-import { userSchema } from '@aegis/shared';
 import { ArrowRight, ArrowLeft, ShieldCheck, Eye, EyeOff } from 'lucide-react';
 import { Brand } from '../components/Brand';
 import { ConceptScene } from '../components/ConceptScene';
 import { useAuth } from '../providers/AuthProvider';
 import { demoMode, requireAuth, authSetupError } from '../lib/firebase';
-import { api } from '../services/api';
 import { requestAccountRecovery } from '../services/account-recovery';
 import { ApiError } from '../services/api-client';
 
-type Mode = 'login' | 'register' | 'reset';
+type Mode = 'login' | 'reset';
 
 function friendly(error: unknown): string {
   const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : '';
@@ -39,13 +30,10 @@ function friendly(error: unknown): string {
 export default function AuthPage({ mode }: { mode: Mode }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [name, setName] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [accountCreated, setAccountCreated] = useState(false);
-  const client = useQueryClient();
   const { user, loading } = useAuth();
   const navigate = useNavigate();
 
@@ -55,66 +43,25 @@ export default function AuthPage({ mode }: { mode: Mode }) {
     event.preventDefault();
     setError('');
     setNotice('');
-    const schema = z.object({
-      email: z.email(),
-      password: mode === 'register' ? z.string().min(12).max(128) : z.string(),
-      name: mode === 'register' ? z.string().trim().min(2).max(80) : z.string(),
-    });
-    const parsed = schema.safeParse({ email: email.trim(), password, name });
-    if (!parsed.success) {
-      setError(
-        mode === 'register'
-          ? 'Use a valid email, a name of 2–80 characters, and a password of at least 12 characters.'
-          : 'Enter a valid email address.',
-      );
-      return;
-    }
+    const parsed = z.object({ email: z.email() }).safeParse({ email: email.trim() });
+    if (!parsed.success) { setError('Enter a valid email address.'); return; }
     setBusy(true);
-    let registered = false;
     try {
       if (mode === 'reset') {
         const result = await requestAccountRecovery(parsed.data.email);
         setNotice(result.message);
       } else {
         const auth = await requireAuth();
-        if (mode === 'register') {
-          const result = await createUserWithEmailAndPassword(auth, parsed.data.email, password);
-          registered = true;
-          setAccountCreated(true);
-          await updateProfile(result.user, { displayName: parsed.data.name });
-          await api('/profile', userSchema, { patch: { displayName: parsed.data.name } });
-          await client.invalidateQueries({ queryKey: ['me', result.user.uid] });
-          navigate('/app', { replace: true });
-        } else {
-          await signInWithEmailAndPassword(auth, parsed.data.email, password);
-          navigate('/app', { replace: true });
-        }
+        await signInWithEmailAndPassword(auth, parsed.data.email, password);
+        navigate('/app', { replace: true });
       }
     } catch (e) {
       const code = typeof e === 'object' && e !== null && 'code' in e ? String(e.code) : '';
       if (mode === 'reset' && code === 'auth/user-not-found') {
         setNotice('If an account exists for this email, a reset link has been requested.');
       } else {
-        setError(
-          registered
-            ? 'Your account was created, but profile setup did not finish. Open your workspace and retry from My profile.'
-            : friendly(e),
-        );
+        setError(friendly(e));
       }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function google() {
-    setBusy(true);
-    setError('');
-    try {
-      const auth = await requireAuth();
-      await signInWithPopup(auth, new GoogleAuthProvider());
-      navigate('/app', { replace: true });
-    } catch (e) {
-      setError(friendly(e));
     } finally {
       setBusy(false);
     }
@@ -147,16 +94,12 @@ export default function AuthPage({ mode }: { mode: Mode }) {
           <div>
             <span className="eyebrow">YOUR ACADEMIC WORKSPACE</span>
             <h1 style={{ marginTop: 4 }}>
-              {mode === 'register'
-                ? 'Start your journey.'
-                : mode === 'reset'
+              {mode === 'reset'
                   ? 'Let’s get you back in.'
                   : 'Welcome back.'}
             </h1>
             <p className="muted" style={{ marginTop: 6 }}>
-              {mode === 'register'
-                ? 'Create a Student account. Faculty access is provisioned by your institution.'
-                : mode === 'reset'
+              {mode === 'reset'
                   ? 'Enter the email associated with your account.'
                   : 'Sign in to inspect your authorized academic records.'}
             </p>
@@ -198,19 +141,6 @@ export default function AuthPage({ mode }: { mode: Mode }) {
               void submit(e);
             }}
           >
-            {mode === 'register' && (
-              <label>
-                Full name
-                <input
-                  autoComplete="name"
-                  placeholder="Alex Rivera"
-                  value={name}
-                  onChange={e => setName(e.target.value)}
-                  required
-                  maxLength={80}
-                />
-              </label>
-            )}
             <label>
               Email address
               <input
@@ -228,10 +158,10 @@ export default function AuthPage({ mode }: { mode: Mode }) {
                 <div className="password-input">
                   <input
                     type={showPassword ? 'text' : 'password'}
-                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    autoComplete="current-password"
                     value={password}
                     onChange={e => setPassword(e.target.value)}
-                    minLength={mode === 'register' ? 12 : 1}
+                    minLength={1}
                     maxLength={128}
                     required
                   />
@@ -250,51 +180,17 @@ export default function AuthPage({ mode }: { mode: Mode }) {
                 Forgot password?
               </Link>
             )}
-            <button className="button full" disabled={busy || !!authSetupError || accountCreated}>
+            <button className="button full" disabled={busy || !!authSetupError}>
               {busy
                 ? 'Please wait…'
-                : mode === 'register'
-                  ? 'Create student account'
-                  : mode === 'reset'
+                : mode === 'reset'
                     ? 'Send reset link'
                     : 'Sign in to workspace'}
               <ArrowRight size={16} />
             </button>
-            {accountCreated && !busy && (
-              <Link className="text-link" to="/app">
-                Open my workspace <ArrowRight size={15} />
-              </Link>
-            )}
           </form>
 
-          {mode !== 'reset' && (
-            <>
-              <div className="divider">
-                <span>or continue with</span>
-              </div>
-              <button
-                className="button secondary full"
-                onClick={() => {
-                  void google();
-                }}
-                disabled={busy || !!authSetupError}
-              >
-                <span className="google-mark">G</span> Google
-              </button>
-            </>
-          )}
-
-          <p className="auth-switch">
-            {mode === 'login' ? (
-              <>
-                New to AEGIS? <Link to="/register">Create an account</Link>
-              </>
-            ) : (
-              <>
-                Already have an account? <Link to="/login">Sign in</Link>
-              </>
-            )}
-          </p>
+          {mode === 'reset' && <p className="auth-switch">Already have an account? <Link to="/login">Sign in</Link></p>}
 
           {authSetupError && (
             <div className="inline-error" role="alert">

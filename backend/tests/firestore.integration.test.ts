@@ -44,10 +44,10 @@ afterAll(async () => {
   await db.terminate();
 });
 describe('Firestore repository authorization', () => {
-  it('creates a Student with no institution regardless of token role claims', async () => {
-    const uid = `${prefix}-new`; written.push(`users/${uid}`);
-    const profile = await profiles.ensure(decodedToken(uid, { email: 'new@aegis.test', role: 'administrator', institutionId: institutionA }));
-    expect(profile.role).toBe('student'); expect(profile.institutionId).toBeNull();
+  it('rejects an unmanaged Firebase identity without creating a profile or trusting elevated token claims', async () => {
+    const uid = `${prefix}-new`;
+    await expect(profiles.ensure(decodedToken(uid, { email: 'new@aegis.test', role: 'administrator', institutionId: institutionA }))).rejects.toMatchObject({ code: 'ACCOUNT_NOT_PROVISIONED' });
+    expect((await db.doc(`users/${uid}`).get()).exists).toBe(false);
   });
   it('rejects a cross-institution digital twin even under the current uid', async () => {
     await put(`digitalTwins/${student}`, {
@@ -74,12 +74,13 @@ describe('Firestore repository authorization', () => {
   it('accepts a genuine Auth emulator ID token through the REST middleware', async () => {
     const uid = `${prefix}-auth`;
     await auth.createUser({ uid, email: `${uid}@aegis.test`, password: 'IntegrationPassword!2026', emailVerified: true });
-    written.push(`users/${uid}`);
+    await auth.setCustomUserClaims(uid, { role: 'student', institutionId: institutionA });
+    await put(`users/${uid}`, { ...studentProfile, id: uid, email: `${uid}@aegis.test` });
     const response = await fetch(`http://${env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=emulator-public-key`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: `${uid}@aegis.test`, password: 'IntegrationPassword!2026', returnSecureToken: true }) });
     expect(response.ok).toBe(true);
     const credentials = await response.json() as { idToken: string };
     const app = createApp({ env, verifyToken: token => auth.verifyIdToken(token, true), users: profiles, academics });
     const result = await request(app).get('/api/v1/auth/me').auth(credentials.idToken, { type: 'bearer' });
-    expect(result.status).toBe(200); expect(result.body.data.profile.role).toBe('student'); expect(result.body.data.profile.institutionId).toBeNull();
+    expect(result.status).toBe(200); expect(result.body.data.profile.role).toBe('student'); expect(result.body.data.profile.institutionId).toBe(institutionA);
   });
 });

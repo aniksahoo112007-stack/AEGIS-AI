@@ -125,8 +125,35 @@ function repositoryFixture() {
 }
 const token = (uid: string) => decodedToken(uid, { email: 'new@aegis.test', role: 'administrator', institutionId: 'institution-a' });
 const actor = (p: UserProfile = profile): Principal => ({ uid: p.id, role: p.role, institutionId: p.institutionId, emailVerified: true, profile: p });
-test('repository provisioning ignores elevated claims for new accounts', async () => {
-  const f = repositoryFixture(); const created = await f.users.ensure(token('new-student')); assert.equal(created.role, 'student'); assert.equal(created.institutionId, null);
+test('repository provisioning rejects unprovisioned identities despite elevated claims', async () => {
+  const f = repositoryFixture(), before = structuredClone([...f.memory.records.entries()]);
+  for (const role of ['student', 'faculty', 'administrator'] as const) {
+    for (const institutionId of ['institution-a', 'foreign-institution']) {
+      await assert.rejects(f.users.ensure(decodedToken('new-student', { email: 'new@aegis.test', role, institutionId, email_verified: true })), { status: 403, code: 'ACCOUNT_NOT_PROVISIONED' });
+      assert.equal(f.memory.records.has('users/new-student'), false);
+      assert.deepEqual([...f.memory.records.entries()], before);
+    }
+  }
+});
+
+test('repository reads preserve authorized institution-managed profiles without granting elevated claims', async () => {
+  for (const role of ['student', 'faculty', 'administrator'] as const) {
+    const f = repositoryFixture();
+    // Trusted persisted records model completed administrator provisioning/bootstrap, never public token-driven creation.
+    const managed = userSchema.parse({ ...profile, id: `managed-${role}`, role, onboarding: 'ready' });
+    f.memory.records.set(`users/${managed.id}`, { ...managed });
+    f.memory.records.set('institutions/institution-a', { name: 'Managed Institution', status: 'active' });
+    const before = structuredClone([...f.memory.records.entries()]);
+    const resolved = await f.users.ensure(decodedToken(managed.id, { email: 'student@aegis.test', role, institutionId: 'institution-a', email_verified: true }));
+    assert.deepEqual(resolved, managed);
+    const dashboard = await f.academics.dashboard(actor(resolved));
+    assert.equal(dashboard.role, role); assert.equal(dashboard.institutionName, 'Managed Institution');
+    if (role === 'student') {
+      const elevated = await f.users.ensure(decodedToken(managed.id, { role: 'administrator', institutionId: 'foreign-institution', email_verified: true }));
+      assert.equal(elevated.role, 'student'); assert.equal(elevated.institutionId, 'institution-a');
+    }
+    assert.deepEqual([...f.memory.records.entries()], before);
+  }
 });
 test('repository reads fail closed on a mismatched profile document identity', async () => {
   const f = repositoryFixture(); f.memory.records.set('users/student-a', { ...profile, id: 'student-b' }); await assert.rejects(f.users.ensure(token('student-a')), { code: 'SCOPE_MISMATCH' });

@@ -1,5 +1,14 @@
 # AEGIS AI development instructions
 
+## Current Phase07.2 authorization - 7 December 2026
+
+Operator authorizes institution-controlled data classification and external AI authorization boundaries, creation-path classification, settings review/block controls and trusted operator preparation scripts. This supersedes the AI freeze ONLY for authorization checks in the workflow repository and governance/readiness DTOs; gateway, transports, generation contracts, protected-value filtering, routing, retries, circuits and execution budgets remain frozen. Preserve premium CSS/layouts and Phase07.1 onboarding/email/security. No live Firebase reads/writes, inference, email, credentials/env/HTTPS/rules/index edits, service operations, dependencies or deployment. Existing rejected executable verification and indirect substitutes remain prohibited. Operator reports Phase07.1 TypeScript/lint/production build and553 automated tests across separate verification runs passed; Phase07.2 tests are source-only until actually executed. Recovery confirmed saved source and an unexecuted interrupted frontend-test command; continue newer files, never restore earlier checkpoints. Read docs/PHASE072_DATA_GOVERNANCE.md and artifacts/phase072 checkpoints. No automatic commit/push/merge/deploy or next phase.
+
+## Current Phase07.1 authorization — 7 December 2026
+
+Operator authorizes managed recipient eligibility, bounded automatic verification after existing password setup and removal/denial of public registration/Google paths. Preserve premium design: only those controls may be removed; no styles/layout changes. Keep existing mandatory password change, genuine verification, institutional authorization and all AI/Copilot/provider infrastructure. Current source report docs/PHASE071_ONBOARDING.md. No live sends, database mutations, credentials/env/HTTPS/rules/index changes or cloud policy deployments. Existing executable/telemetry restrictions remain binding; regression source is UNEXECUTED. No automatic commit/push/merge/deploy or subsequent phase. Existing local HTTPS configuration is operator-owned and must remain untouched/un-staged.
+
+
 ## Current Phase05.2 authorization - 6 December2026
 
 Source milestones A–H saved; latest artifacts/phase052/milestoneH-final-reviewed-source.zip plus manifests/RECOVERY_STATUS.md. Read docs/PHASE052_IMPLEMENTATION.md, PHASE052_ACTION_AUDIT.md and PHASE052_FIREBASE_SETUP.md. Acceptance PENDING: new application tests/compiler/lint/build/browser/cloud/email checks UNEXECUTED. Resume current newer source, no older archive restore. Setup/management/email ledgers contain no credentials; uncertain outcomes stay restricted/unconfirmed under stable operations. Runtime/IAM/session/UI acceptance remains outstanding.

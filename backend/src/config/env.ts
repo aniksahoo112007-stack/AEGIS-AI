@@ -21,6 +21,7 @@ const envSchema = z.object({
   AI_PROVIDER_ALLOWLIST: csv,
   AI_FREE_ONLY: flag(true), AI_ALLOW_PAID: flag(false), AI_FREE_MODELS: csv, AI_FREE_TIER_CONFIRMED: csv,
   AI_DATA_POLICY: z.enum(['synthetic_only','institutional_approved']).default('synthetic_only'), AI_SYNTHETIC_INSTITUTIONS: csv,
+  AI_INSTITUTIONAL_APPROVED_INSTITUTIONS: csv, AI_GOVERNANCE_OPERATORS: csv,
   AI_JSON_SCHEMA_MODELS: csv, AI_JSON_OBJECT_MODELS: csv,
   AI_CIRCUIT_THRESHOLD: z.coerce.number().int().min(1).max(10).default(2), AI_CIRCUIT_COOLDOWN_MS: z.coerce.number().int().min(100).max(300000).default(30000),
   AI_MIN_ATTEMPT_MS: z.coerce.number().int().min(10).max(5000).default(500), AI_COMPLETION_RESERVE_MS: z.coerce.number().int().min(10).max(5000).default(1500),
@@ -55,7 +56,7 @@ const envSchema = z.object({
   }
   if (v.FIREBASE_MODE === 'production' && (!v.FIREBASE_CLOUD_APPROVED || v.FIREBASE_CREDENTIAL_PROJECT_ID !== v.FIREBASE_PROJECT_ID || !v.FIREBASE_WEB_API_KEY?.trim())) issue('Cloud Firebase requires explicit approval, matching credential project declaration and its Web API key');
   if (v.APP_BASE_URL) { try { const url = new URL(v.APP_BASE_URL); if (url.origin !== v.APP_BASE_URL || url.username || url.password || (url.protocol !== 'https:' && !(v.FIREBASE_MODE === 'emulator' && ['localhost','127.0.0.1'].includes(url.hostname) && url.protocol === 'http:'))) issue('APP_BASE_URL requires an approved exact HTTPS origin, or local emulator loopback origin'); } catch { issue('APP_BASE_URL must be an approved valid origin.'); } }
-  if (v.EMAIL_ENABLED && (v.FIREBASE_MODE !== 'production' || !v.EMAIL_LIVE_APPROVED || !v.BREVO_API_KEY?.trim() || !v.BREVO_SENDER_EMAIL || !v.APP_BASE_URL || !v.EMAIL_APPROVED_RECIPIENTS.trim())) issue('Live email requires approved cloud configuration, sender/key, app origin and explicit approved recipients');
+  if (v.EMAIL_ENABLED && (v.FIREBASE_MODE !== 'production' || !v.EMAIL_LIVE_APPROVED || !v.BREVO_API_KEY?.trim() || !v.BREVO_SENDER_EMAIL || !v.APP_BASE_URL)) issue('Live email requires approved cloud configuration, sender/key, app origin and authorized server-side recipients');
   const origins = v.CORS_ORIGINS.split(',').map(x => x.trim());
   for (const origin of origins) {
     try {

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { createQueryClient } from '../lib/query';
-import { refreshAcademicData } from '../lib/academic-cache';
+import { refreshAcademicData, refreshGovernanceData } from '../lib/academic-cache';
 
 describe('Phase05.1 bounded academic synchronization', () => {
   it('invalidates only this user academic baselines and selectors, leaving AI executions and other users alone', async () => {
@@ -22,5 +22,15 @@ describe('Phase05.1 bounded academic synchronization', () => {
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     expect(client.getDefaultOptions().queries?.refetchInterval).toBeUndefined();
     second.unmount(); client.clear();
+  });
+});
+
+describe('explicit institutional governance synchronization', () => {
+  it('invalidates readiness and institution settings without recreating executions or refetching academic sliders', async () => {
+    const client = createQueryClient(), keys = [['agent-configuration', 'student'], ['institution', 'admin', 'settings'], ['agent-run', 'student', 'saved'], ['predictive', 'student', 'baseline'], ['agent-practice', 'student', 'draft']];
+    for (const key of keys) client.setQueryData(key, { saved: true });
+    await refreshGovernanceData(client);
+    expect(keys.map(key => client.getQueryState(key)?.isInvalidated)).toEqual([true, true, false, false, false]);
+    client.clear();
   });
 });

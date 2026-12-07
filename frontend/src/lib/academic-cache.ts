@@ -5,3 +5,8 @@ export const isAcademicQuery = (key: QueryKey) => typeof key[0] === 'string' && 
 export function refreshAcademicData(client: QueryClient, uid: string | undefined) {
   return client.invalidateQueries({ predicate: query => isAcademicQuery(query.queryKey) && query.queryKey[1] === uid });
 }
+
+/** Explicit governance refresh does not restart or invalidate saved AI executions. */
+export function refreshGovernanceData(client: QueryClient) {
+  return client.invalidateQueries({ predicate: query => query.queryKey[0] === 'agent-configuration' || query.queryKey[0] === 'institution' && query.queryKey[2] === 'settings' });
+}

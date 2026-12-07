@@ -1,3 +1,4 @@
+import { dataGovernanceStatusSchema } from './data-governance.js';
 import { providerSelectionSchema } from './ai-gateway.js';
 import { z } from 'zod';
 
@@ -132,7 +133,7 @@ export const facultyAssessmentsSchema = z.object({ assessments: z.array(assessme
 const configurationState = z.enum(['active', 'archived']);
 const codeSchema = z.string().trim().min(2).max(30).regex(/^[a-zA-Z0-9_-]+$/).transform(value => value.toUpperCase());
 export const departmentInputSchema = z.strictObject({ name: z.string().trim().min(2).max(100), code: codeSchema, status: configurationState });
-export const institutionSettingsSchema = z.object({ id, name: z.string(), status: z.literal('active'), revision: z.number().int().nonnegative() });
+export const institutionSettingsSchema = z.object({ id, name: z.string(), status: z.literal('active'), revision: z.number().int().nonnegative(), governance: dataGovernanceStatusSchema.optional() });
 export const institutionSettingsWriteSchema = z.strictObject({ operationId: z.uuid(), expectedRevision: z.number().int().nonnegative(), name: z.string().trim().min(2).max(100) });
 export const classroomInputSchema = z.strictObject({ name: z.string().trim().min(2).max(100), departmentId: id, academicYear: z.string().trim().min(2).max(20), semester: z.string().trim().max(30).optional(), section: z.string().trim().min(1).max(30), facultyIds: z.array(id).max(30), status: configurationState });
 export const subjectInputSchema = z.strictObject({ name: z.string().trim().min(2).max(100), code: codeSchema, classroomId: id, departmentId: id, facultyIds: z.array(id).max(30), status: configurationState });

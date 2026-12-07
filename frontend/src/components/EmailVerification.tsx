@@ -1,9 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { accountEmailResultSchema } from '@aegis/shared';
 import { useAuth } from '../providers/AuthProvider';
 import { api } from '../services/api';
 export default function EmailVerification() {
-  const { user, refresh } = useAuth(), [pending, setPending] = useState(false), [message, setMessage] = useState(''), [localUrl, setLocalUrl] = useState('');
+  const { user, refresh } = useAuth(), [pending, setPending] = useState(true), [message, setMessage] = useState(''), [localUrl, setLocalUrl] = useState('');
+  const uid = user?.uid;
+  useEffect(() => {
+    if (!uid) return;
+    let current = true;
+    void api('/auth/email/automatic-verification', accountEmailResultSchema, { patch: {} }).then(result => { if (current) { setMessage(result.message); setLocalUrl(result.localUrl ?? ''); } }).catch(error => { if (current) setMessage(error instanceof Error ? error.message : 'Automatic verification could not be requested. Use Request verification link to retry explicitly.'); }).finally(() => { if (current) setPending(false); });
+    return () => { current = false; };
+  }, [uid]);
   async function act(recheck: boolean) {
     if (!user || pending) return; setPending(true); setMessage(''); setLocalUrl('');
     try {

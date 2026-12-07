@@ -1,3 +1,4 @@
+import { recordSynthetic } from '../services/institution-governance.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { accountProvisionSchema, accountProvisionResultSchema, classroomSchema, subjectRecordSchema, userSchema, type AccountProvision, passwordValueSchema } from '@aegis/shared';
@@ -105,7 +106,7 @@ export class AccountProvisioningRepository {
         const current = await this.owned(tx, actor, key); this.fence(current, token); context.signal.throwIfAborted();
         const profile = await tx.get(`users/${row.uid}`);
         if (profile && (profile.data.provisioningOperation !== key || profile.data.status !== 'suspended')) throw new ApiError(409, 'PROVISIONING_PROFILE_CONFLICT', 'An existing profile cannot be replaced by provisioning.');
-        if (!profile) tx.create(`users/${row.uid}`, userSchema.parse({ id: row.uid, email: row.email, displayName: row.displayName, role: row.role, institutionId: row.institutionId, status: 'suspended', academicGoal: '', theme: 'light', synthetic: this.env.FIREBASE_MODE === 'emulator', createdAt: row.createdAt, updatedAt: new Date().toISOString(), institutionIdentifier: row.identifier, departmentId: row.request.departmentId, onboarding: 'setup_required', passwordChangeRequired: true, provisioningOperation: key }));
+        if (!profile) tx.create(`users/${row.uid}`, userSchema.parse({ id: row.uid, email: row.email, displayName: row.displayName, role: row.role, institutionId: row.institutionId, status: 'suspended', academicGoal: '', theme: 'light', synthetic: await recordSynthetic(tx, this.env, row.institutionId), createdAt: row.createdAt, updatedAt: new Date().toISOString(), institutionIdentifier: row.identifier, departmentId: row.request.departmentId, onboarding: 'setup_required', passwordChangeRequired: true, provisioningOperation: key }));
         tx.set(`accountProvisioning/${key}`, serialize({ ...current, state: 'profile_staged', updatedAt: new Date().toISOString() }));
       });
       const beforeClaims = await this.owned(this.store, actor, key); this.fence(beforeClaims, token); context.signal.throwIfAborted();
@@ -131,7 +132,7 @@ export class AccountProvisioningRepository {
         const active = userSchema.parse({ ...profile.data, status: 'active', passwordChangeRequired: true, updatedAt: at });
         context.signal.throwIfAborted(); invalidate();
         tx.set(`users/${row.uid}`, active);
-        if (command.role === 'student' && enrollmentId) tx.create(`enrollments/${enrollmentId}`, { id: enrollmentId, institutionId: current.institutionId, classroomId: command.classroomId, studentId: row.uid, status: 'active', revision: 0, synthetic: this.env.FIREBASE_MODE === 'emulator', createdAt: at, updatedAt: at });
+        if (command.role === 'student' && enrollmentId) tx.create(`enrollments/${enrollmentId}`, { id: enrollmentId, institutionId: current.institutionId, classroomId: command.classroomId, studentId: row.uid, status: 'active', revision: 0, synthetic: active.synthetic, createdAt: at, updatedAt: at });
         if (command.role === 'faculty') {
           for (const room of rooms) tx.set(`classrooms/${room.id}`, { ...room, facultyIds: [...new Set([...room.facultyIds, row.uid])], revision: (room.revision ?? 0) + 1, updatedAt: at });
           for (const subject of subjects) tx.set(`subjects/${subject.id}`, { ...subject, facultyIds: [...new Set([...subject.facultyIds, row.uid])], revision: (subject.revision ?? 0) + 1, updatedAt: at });

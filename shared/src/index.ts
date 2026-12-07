@@ -2,6 +2,7 @@ import { providerSelectionSchema } from './ai-gateway.js';
 import { z } from 'zod';
 export * from './account-security.js';
 export * from './account-email.js';
+export * from './data-governance.js';
 export * from './academic.js';
 export * from './intelligence.js';
 export * from './predictive.js';

@@ -16,6 +16,7 @@ export function publicAccountRecoveryRoutes(service?: AccountEmailRepository) {
 export function accountEmailRoutes(service?: AccountEmailRepository) {
   const router = Router();
   router.get('/auth/email/status', handler(service, (mail, req) => { parse(z.strictObject({}), req.query); return mail.capability(); }));
+  router.patch('/auth/email/automatic-verification', limit(), handler(service, (mail, req) => { parse(z.strictObject({}), req.body); return mail.automaticVerification(principalOf(req), req.requestSignal); }));
   router.patch('/auth/email', limit(), handler(service, (mail, req) => { const body = parse(accountEmailRequestSchema, req.body); if (body.kind === 'welcome') throw new ApiError(403, 'EMAIL_SCOPE_DENIED', 'Use the institution account instructions action.'); return mail.request(principalOf(req), principalOf(req).uid, body.kind, body.operationId, req.requestSignal); }));
   router.patch('/admin/users/:uid/email', requireRole('administrator'), limit(), handler(service, (mail, req) => { const body = parse(z.strictObject({ operationId: z.uuid(), kind: z.literal('welcome') }), req.body); return mail.request(principalOf(req), parse(idSchema, req.params.uid), body.kind, body.operationId, req.requestSignal); }));
   return router;

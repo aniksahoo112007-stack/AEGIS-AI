@@ -1,3 +1,5 @@
+import { recordSynthetic } from '../backend/src/services/institution-governance.js';
+import { FirestoreAcademicStore } from '../backend/src/repositories/academic-store.js';
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -22,9 +24,9 @@ try {
     if (i.exists && (i.data()?.id !== command.institution || i.data()?.ownerId !== command.uid || i.data()?.status !== 'active')) throw new Error('Institution ownership conflicts; existing institution preserved.');
     const previous = p.exists ? userSchema.parse(p.data()) : null;
     if (previous && previous.id !== command.uid || previous?.passwordChangeRequired || previous?.status === 'suspended' || previous?.institutionId && previous.institutionId !== command.institution || previous && !['student','administrator'].includes(previous.role)) throw new Error('Existing profile requires trusted reconciliation.');
-    const now = new Date().toISOString();
-    if (!i.exists) tx.create(institution, { id: command.institution, name: command.name, ownerId: command.uid, status: 'active', synthetic: env.FIREBASE_MODE === 'emulator', createdAt: now, updatedAt: now });
-    tx.set(profile, userSchema.parse({ id: command.uid, email: account.email, displayName: account.displayName ?? 'Institution administrator', academicGoal: '', theme: 'light', synthetic: env.FIREBASE_MODE === 'emulator', createdAt: now, ...previous, role: 'administrator', institutionId: command.institution, status: 'active', updatedAt: now }));
+    const now = new Date().toISOString(), synthetic = await recordSynthetic(new FirestoreAcademicStore(db), env, command.institution);
+    if (!i.exists) tx.create(institution, { id: command.institution, name: command.name, ownerId: command.uid, status: 'active', synthetic, createdAt: now, updatedAt: now });
+    tx.set(profile, userSchema.parse({ id: command.uid, email: account.email, displayName: account.displayName ?? 'Institution administrator', academicGoal: '', theme: 'light', synthetic, createdAt: now, ...previous, role: 'administrator', institutionId: command.institution, status: 'active', updatedAt: now }));
     if (!a.exists) tx.create(audit, { institutionId: command.institution, actorId: command.operator, action: 'institution.bootstrapped', targetType: 'institution', targetId: command.institution, result: 'success', createdAt: now, fields: ['ownerId'] });
   });
   await auth.setCustomUserClaims(command.uid, { ...account.customClaims, role: 'administrator', institutionId: command.institution });

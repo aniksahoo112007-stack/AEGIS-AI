@@ -8,13 +8,14 @@ export interface UserRepository {
   updateOwn(uid: string, patch: ProfilePatch, signal?: AbortSignal): Promise<UserProfile>;
 }
 export class FirestoreUserRepository implements UserRepository {
-  constructor(private db: Firestore, private synthetic: boolean) {}
+  constructor(private db: Firestore, _synthetic: boolean) {}
   async ensure(token: DecodedIdToken) {
     const ref = this.db.collection('users').doc(token.uid);
     return this.db.runTransaction(async tx => {
       const snap = await tx.get(ref);
       if (snap.exists) {
         const profile = userSchema.parse(snap.data());
+        if (!profile.institutionId) throw new ApiError(403, 'ACCOUNT_NOT_PROVISIONED', 'Ask your institution administrator to provision this account.');
         if (profile.id !== token.uid) throw new ApiError(403, 'SCOPE_MISMATCH', 'This profile is unavailable.');
         if (!profile.passwordChangeRequired && (!profile.sessionAfter || token.auth_time >= profile.sessionAfter && token.iat >= profile.sessionAfter) && profile.onboarding === 'setup_required' && profile.status === 'active' && token.email_verified === true && token.role === profile.role && token.institutionId === profile.institutionId) {
           const ready = userSchema.parse({ ...profile, onboarding: 'ready', updatedAt: new Date().toISOString() });
@@ -22,14 +23,7 @@ export class FirestoreUserRepository implements UserRepository {
         }
         return profile;
       }
-      const now = new Date().toISOString();
-      const profile = userSchema.parse({
-        id: token.uid, email: token.email ?? null, displayName: typeof token.name === 'string' ? token.name.slice(0, 80) : 'New student',
-        role: 'student', institutionId: null, status: 'active', academicGoal: '', theme: 'light',
-        synthetic: this.synthetic, createdAt: now, updatedAt: now,
-      });
-      tx.create(ref, profile);
-      return profile;
+      throw new ApiError(403, 'ACCOUNT_NOT_PROVISIONED', 'Ask your institution administrator to provision this account.');
     });
   }
   async updateOwn(uid: string, patch: ProfilePatch, signal?: AbortSignal) {

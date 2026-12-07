@@ -1,3 +1,5 @@
+import { recordSynthetic } from '../backend/src/services/institution-governance.js';
+import { FirestoreAcademicStore } from '../backend/src/repositories/academic-store.js';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { roleSchema, idSchema, userSchema } from '@aegis/shared';
@@ -16,11 +18,13 @@ if (!institution.exists || institution.data()?.status !== 'active') throw new Er
 const ref = db.collection('users').doc(args.uid);
 await db.runTransaction(async tx => {
   const snap = await tx.get(ref);
+  const source = new FirestoreAcademicStore(db);
+  const synthetic = await recordSynthetic(source, env, args.institution, snap.exists ? snap.data() : null);
   const now = new Date().toISOString();
   const previous = snap.exists ? userSchema.parse(snap.data()) : null;
   const profile = userSchema.parse({
     id: args.uid, email: account.email ?? null, displayName: account.displayName?.slice(0, 80) || 'AEGIS member',
-    academicGoal: '', theme: 'light', createdAt: now, synthetic: env.FIREBASE_MODE === 'emulator', ...previous,
+    academicGoal: '', theme: 'light', createdAt: now, synthetic, ...previous,
     role: args.role, institutionId: args.institution, status: 'active', updatedAt: now,
   });
   tx.set(ref, profile);
