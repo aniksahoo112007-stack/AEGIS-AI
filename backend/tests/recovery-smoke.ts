@@ -191,3 +191,30 @@ test('student snapshots cannot cross institution or student ownership boundaries
   f.memory.records.set('digitalTwins/student-a', { ...twin, institutionId: 'institution-a', id: 'student-b', studentId: 'student-b' });
   await assert.rejects(f.academics.dashboard(actor()), { code: 'SCOPE_MISMATCH' });
 });
+
+
+test('Phase07.4 ordinary profile reads are fresh and do not open a transaction', async () => {
+  const f = repositoryFixture();
+  f.memory.runTransaction = async () => { throw new Error('Read-only authentication must not open a transaction'); };
+  const managed = userSchema.parse({ ...profile, onboarding: 'ready' });
+  f.memory.records.set('users/student-a', managed);
+  assert.deepEqual(await f.users.ensure(token('student-a')), managed);
+  f.memory.records.set('users/student-a', { ...managed, status: 'suspended' });
+  assert.equal((await f.users.ensure(token('student-a'))).status, 'suspended');
+  f.memory.records.delete('users/student-a');
+  await assert.rejects(f.users.ensure(token('student-a')), { status: 403, code: 'ACCOUNT_NOT_PROVISIONED' });
+});
+test('Phase07.4 onboarding still rechecks profile security inside its write transaction', async () => {
+  const f = repositoryFixture(), managed = userSchema.parse({ ...profile, onboarding: 'setup_required', passwordChangeRequired: false });
+  f.memory.records.set('users/student-a', managed);
+  const transaction = f.memory.runTransaction.bind(f.memory); let transactions = 0;
+  f.memory.runTransaction = async work => {
+    transactions++;
+    // Model a concurrent security operation between the first read and transaction.
+    f.memory.records.set('users/student-a', { ...managed, passwordChangeRequired: true });
+    return transaction(work);
+  };
+  const result = await f.users.ensure(decodedToken('student-a', { role: 'student', institutionId: 'institution-a', email_verified: true }));
+  assert.equal(transactions, 1); assert.equal(result.passwordChangeRequired, true); assert.equal(result.onboarding, 'setup_required');
+  assert.equal(f.memory.records.get('users/student-a')?.onboarding, 'setup_required');
+});

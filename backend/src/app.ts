@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { withExecutionContext } from './utils/execution-context.js';
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -45,7 +46,7 @@ export function createApp({ env, verifyToken, users, academics, commandCenter, p
       clearTimeout(timer);
       logger.info({ requestId: req.requestId, method: req.method, status: res.statusCode, durationMs: Date.now() - started }, 'request');
     });
-    next();
+    withExecutionContext({ requestId: req.requestId }, next);
   });
   app.use(helmet());
   const origins = env.CORS_ORIGINS.split(',').map(s => s.trim());

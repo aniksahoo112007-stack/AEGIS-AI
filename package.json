@@ -3,6 +3,7 @@
   "workspaces": ["shared", "backend", "frontend"],
   "engines": { "node": ">=24 <25", "npm": ">=11" },
   "devDependencies": {
+    "@vercel/functions": "3.12.2",
     "@eslint/js": "latest", "eslint": "latest", "typescript-eslint": "latest", "globals": "latest",
     "eslint-plugin-react-hooks": "latest", "typescript": "~6.0.3", "concurrently": "latest",
     "tsx": "latest", "vitest": "latest", "firebase-tools": "latest",
@@ -10,6 +11,8 @@
   },
   "scripts": {
     "dev": "npm run build -w @aegis/shared && concurrently -k -n API,WEB \"npm run dev -w @aegis/backend\" \"npm run dev -w @aegis/frontend\"",
+    "vercel-build": "npm run build:vercel",
+    "build:vercel": "npm run build -w @aegis/shared && npm run build:vercel -w @aegis/backend",
     "build": "npm run build -w @aegis/shared && npm run build -w @aegis/backend && npm run build -w @aegis/frontend",
     "typecheck": "npm run build -w @aegis/shared && npm run typecheck --workspaces --if-present",
     "lint": "eslint . --max-warnings 0",

@@ -1,4 +1,5 @@
 import type { RequestHandler } from 'express';
+import { measureStage } from '../utils/execution-context.js';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { roleSchema, type Role, type UserProfile } from '@aegis/shared';
 import type { UserRepository } from '../repositories/users.js';
@@ -11,8 +12,9 @@ export function authenticate(verify: TokenVerifier, users: UserRepository): Requ
     try {
       const match = /^Bearer ([^\s]+)$/.exec(req.headers.authorization ?? '');
       if (!match?.[1]) throw new ApiError(401, 'AUTH_REQUIRED', 'Please sign in to continue.');
+      const bearer = match[1];
       let token: DecodedIdToken;
-      try { token = await verify(match[1]); }
+      try { token = await measureStage('authentication', () => verify(bearer)); }
       catch (error) {
         const code = errorCode(error);
         if (['auth/id-token-expired', 'auth/id-token-revoked', 'auth/user-disabled', 'auth/argument-error', 'auth/invalid-id-token'].includes(code)) {
@@ -23,7 +25,7 @@ export function authenticate(verify: TokenVerifier, users: UserRepository): Requ
       if (!token.uid || !Number.isFinite(token.exp) || token.exp * 1000 <= Date.now()) throw new ApiError(401, 'AUTH_INVALID', 'Your session has expired. Sign in again.');
       if (token.firebase.sign_in_provider !== 'password') throw new ApiError(403, 'SIGN_IN_PROVIDER_DENIED', 'Use the institution-issued email/password account.');
       req.requestSignal.throwIfAborted();
-      const profile = await users.ensure(token);
+      const profile = await measureStage('authorization', () => users.ensure(token));
       if (profile.id !== token.uid) throw new ApiError(403, 'SCOPE_MISMATCH', 'This profile is unavailable.');
       if (profile.status !== 'active') throw new ApiError(403, 'ACCOUNT_SUSPENDED', 'Account access is suspended.');
       if (profile.sessionAfter && (!Number.isFinite(token.auth_time) || !Number.isFinite(token.iat) || token.auth_time < profile.sessionAfter || token.iat < profile.sessionAfter)) throw new ApiError(401, 'AUTH_FRESH_SIGN_IN', 'Sign out, then sign in again to complete the security update.');

@@ -11,21 +11,26 @@ export class FirestoreUserRepository implements UserRepository {
   constructor(private db: Firestore, _synthetic: boolean) {}
   async ensure(token: DecodedIdToken) {
     const ref = this.db.collection('users').doc(token.uid);
+    const managed = (data: unknown) => {
+      if (!data) throw new ApiError(403, 'ACCOUNT_NOT_PROVISIONED', 'Ask your institution administrator to provision this account.');
+      const profile = userSchema.parse(data);
+      if (!profile.institutionId) throw new ApiError(403, 'ACCOUNT_NOT_PROVISIONED', 'Ask your institution administrator to provision this account.');
+      if (profile.id !== token.uid) throw new ApiError(403, 'SCOPE_MISMATCH', 'This profile is unavailable.');
+      return profile;
+    };
+    const needsTransition = (profile: UserProfile) => !profile.passwordChangeRequired && (!profile.sessionAfter || token.auth_time >= profile.sessionAfter && token.iat >= profile.sessionAfter) && profile.onboarding === 'setup_required' && profile.status === 'active' && token.email_verified === true && token.role === profile.role && token.institutionId === profile.institutionId;
+    // A fresh strongly-consistent read on every request; never cache authorization.
+    const current = managed((await ref.get()).data());
+    if (!needsTransition(current)) return current;
+    // Only the one-time onboarding write needs a transaction and a fenced reread.
     return this.db.runTransaction(async tx => {
-      const snap = await tx.get(ref);
-      if (snap.exists) {
-        const profile = userSchema.parse(snap.data());
-        if (!profile.institutionId) throw new ApiError(403, 'ACCOUNT_NOT_PROVISIONED', 'Ask your institution administrator to provision this account.');
-        if (profile.id !== token.uid) throw new ApiError(403, 'SCOPE_MISMATCH', 'This profile is unavailable.');
-        if (!profile.passwordChangeRequired && (!profile.sessionAfter || token.auth_time >= profile.sessionAfter && token.iat >= profile.sessionAfter) && profile.onboarding === 'setup_required' && profile.status === 'active' && token.email_verified === true && token.role === profile.role && token.institutionId === profile.institutionId) {
-          const ready = userSchema.parse({ ...profile, onboarding: 'ready', updatedAt: new Date().toISOString() });
-          tx.set(ref, ready); return ready;
-        }
-        return profile;
-      }
-      throw new ApiError(403, 'ACCOUNT_NOT_PROVISIONED', 'Ask your institution administrator to provision this account.');
+      const profile = managed((await tx.get(ref)).data());
+      if (!needsTransition(profile)) return profile;
+      const ready = userSchema.parse({ ...profile, onboarding: 'ready', updatedAt: new Date().toISOString() });
+      tx.set(ref, ready); return ready;
     });
   }
+
   async updateOwn(uid: string, patch: ProfilePatch, signal?: AbortSignal) {
     const allowed = profilePatchSchema.parse(patch);
     const ref = this.db.collection('users').doc(uid);

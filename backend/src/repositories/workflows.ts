@@ -1,6 +1,7 @@
 import { institutionGovernance, recordSynthetic, authorizeWorkflowEvidence, assertDataClass } from '../services/institution-governance.js';
 import { toolInputFailure, ToolInputValidationError } from '../agents/tool-validation.js';
 import { createHash } from 'node:crypto';
+import { measureStage, retainWorkflow } from '../utils/execution-context.js';
 import { z } from 'zod';
 import { practiceHistorySchema, practiceHistoryQuerySchema, practiceAssessmentDraftSchema, toolInputValidationSchema, agentOutputSchema, providerIdSchema, providerFailureSchema, providerOperationsSchema, providerDiagnosticRequestSchema, providerDiagnosticResultSchema, workflowStartSchema, workflowRunSchema, workflowDetailSchema, workflowPageSchema, workflowEventSchema, workflowResultSchema, proposalSchema, proposalPageSchema, workflowDecisionSchema, practicePublicSchema, practiceSubmitSchema, agentOperationsSchema, workflowEvidenceGroupSchema, agentConfigurationSchema, pageQuerySchema, attendanceMetrics, type WorkflowStart, type WorkflowRun, type twinResponseSchema, type AgentOutput } from '@aegis/shared';
 import type { AcademicReader, AcademicStore, AcademicTransaction } from './academic-store.js';
@@ -79,12 +80,12 @@ export class WorkflowRepository {
   }
   async start(actor: Principal, input: WorkflowStart, context: WriteContext, recovery?: { previousRunId: string }) {
     if (!this.enabled()) throw new ApiError(503, 'AI_WORKFLOWS_DISABLED', 'Agent workflows are disabled for this deployment.');
-    const command = workflowStartSchema.parse(input), access = await this.dependencies.access(this.store, actor, command);
-    const studentProfile = await this.store.get(`users/${access.studentId}`), classroom = access.classroomId ? await this.store.get(`classrooms/${access.classroomId}`) : null;
+    const command = workflowStartSchema.parse(input), access = await measureStage('authorization', () => this.dependencies.access(this.store, actor, command));
+    const [studentProfile, classroom] = await Promise.all([this.store.get(`users/${access.studentId}`), access.classroomId ? this.store.get(`classrooms/${access.classroomId}`) : Promise.resolve(null)]);
     const scope: { student: string; classroom: string | null; subject: string | null } = { student: z.string().max(100).parse(studentProfile?.data.displayName), classroom: classroom ? z.string().max(100).parse(classroom.data.name) : null, subject: null };
     if (actor.role === 'faculty' && ['practice', 'practice_evaluation', 'recovery_plan'].includes(command.workflow)) throw denied();
     if (actor.role !== 'faculty' && command.workflow === 'faculty_support') throw denied();
-    const twin = await this.dependencies.twin(actor, command.selection);
+    const twin = await measureStage('evidence_retrieval', () => this.dependencies.twin(actor, command.selection));
     twin.fingerprint = this.fingerprint(twin, command);
     if (command.subjectId && !twin.snapshot.subjects.some(s => s.id === command.subjectId)) throw denied();
     scope.subject = twin.snapshot.subjects.find(s => s.id === command.subjectId)?.name ?? null;
@@ -165,6 +166,12 @@ export class WorkflowRepository {
       const controller = new AbortController(); this.controllers.set(queued.run.id, controller);
       const work = this.execute(actor, queued.run, twin, controller).catch(() => undefined).finally(() => { this.jobs.delete(queued.run.id); this.controllers.delete(queued.run.id); });
       this.jobs.set(queued.run.id, work);
+      try { retainWorkflow(work); }
+      catch {
+        // Retention failure must not return an apparently accepted unretained job.
+        controller.abort(); await work;
+        throw new ApiError(503, 'AI_EXECUTION_UNAVAILABLE', 'Workflow execution could not be retained. Refresh the saved execution before retrying.');
+      }
     }
     return workflowRunSchema.parse(queued.run);
   }
@@ -295,7 +302,7 @@ export class WorkflowRepository {
     const model = async (purpose: NonNullable<Parameters<AIProvider['generate']>[0]['purpose']>, practiceResponses?: Parameters<AIProvider['generate']>[0]['practiceResponses']) => {
       await check();
       const external = !['mock', 'local'].includes(this.env.AI_PROVIDER);
-      const governance = external ? await authorizeWorkflowEvidence(this.store, this.env, actor.uid, initial.access, twin.snapshot, initial.evidenceGroups) : await institutionGovernance(this.store, this.env, initial.institutionId);
+      const governance = await measureStage('governance_authorization', () => external ? authorizeWorkflowEvidence(this.store, this.env, actor.uid, initial.access, twin.snapshot, initial.evidenceGroups) : institutionGovernance(this.store, this.env, initial.institutionId));
       const checkPracticeData = async (synthetic: boolean) => {
         if (external && purpose === 'evaluate' && initial.command.practiceId) {
           for (const collection of ['agentPracticeDrafts', 'agentPracticeSecrets', 'agentPracticeAttempts']) {
@@ -323,7 +330,7 @@ export class WorkflowRepository {
       const targetProfile = await this.store.get(`users/${initial.studentId}`);
       const protectedValues = [...new Set([actor.profile.email, actor.profile.displayName, initial.scope?.student, targetProfile?.data.email].filter((value): value is string => typeof value === 'string' && value.length >= 3 && value.length <= 320))];
       let response: AIResult;
-      try { response = await this.provider.generate({ protectedValues, dataClass: governance.classification === 'synthetic_demo' ? 'synthetic' : 'institutional', institutionId: initial.institutionId, subjectRef: initial.studentId, requestScope: initial.id, purpose,
+      try { response = await measureStage('provider_inference', () => this.provider.generate({ protectedValues, dataClass: governance.classification === 'synthetic_demo' ? 'synthetic' : 'institutional', institutionId: initial.institutionId, subjectRef: initial.studentId, requestScope: initial.id, purpose,
         evidence: initial.evidenceGroups.map(e => ({ id: e.id, metric: e.metric, value: e.value, kind: e.kind, subjectAlias: e.subjectAlias, observedAt: e.observedAt })), topic: initial.command.topic, difficulty: initial.command.difficulty,
         goals: actor.role === 'student' ? twin.snapshot.goals.filter(g => g.status === 'active').slice(0, 10).map(g => ({ kind: g.kind, target: g.target, progress: g.progress })) : [],
         analysis: outputs.filter(o => o.agent === 'diagnostic').flatMap(o => o.findings).slice(0, 10),
@@ -332,7 +339,7 @@ export class WorkflowRepository {
         onAttempt: async attempt => {
           await check();
           if (attempt.state === 'started' && attempt.provider !== 'local') {
-            const current = await authorizeWorkflowEvidence(this.store, this.env, actor.uid, initial.access, twin.snapshot, initial.evidenceGroups);
+            const current = await measureStage('governance_authorization', () => authorizeWorkflowEvidence(this.store, this.env, actor.uid, initial.access, twin.snapshot, initial.evidenceGroups));
             await checkPracticeData(current.classification === 'synthetic_demo');
             if (current.revision !== governance.revision || current.classification !== governance.classification) throw new ApiError(409, 'AI_GOVERNANCE_CHANGED', 'Institutional AI authorization changed. Review current policy before starting a fresh workflow.');
           }
@@ -349,14 +356,14 @@ export class WorkflowRepository {
           if (attempt.state === 'started' && attempt.reason && !attempt.correction) await this.event(initial.id, 'provider_failover', agent, 'An approved fallback attempt is starting within the same execution budget.');
           await this.event(initial.id, type, agent, attempt.state === 'skipped' ? `${attempt.provider} skipped: ${attempt.reason}. No inference request was sent.` : attempt.state === 'failed' ? `${attempt.provider} attempt failed: ${attempt.error}.` : attempt.state === 'succeeded' ? `${attempt.provider} returned validated structured output.` : `${attempt.provider} selected for an authorized structured interpretation.`);
         },
-      });
+      }));
       } catch (error) {
         if (error instanceof ProviderError) await this.update(initial.id, run => active(run.status) ? { ...run, usage: { ...run.usage, reservedAttempts: Math.max(0, run.usage.reservedAttempts - reserved + (error.attempts ?? reserved)), reservedOutputTokens: Math.max(0, run.usage.reservedOutputTokens - reservedTokens + (error.reservedOutputTokens ?? reservedTokens)) } } : run);
         throw error;
       }
       await this.recordUsage(initial.id, response);
       await this.update(initial.id, run => ({ ...run, usage: { ...run.usage, reservedAttempts: Math.max(0, run.usage.reservedAttempts - reserved + response.metrics.attempts), reservedOutputTokens: Math.max(0, run.usage.reservedOutputTokens - reservedTokens + (response.mode === 'mock' ? 0 : response.metrics.reservedOutputTokens ?? Math.min(reservedTokens, response.metrics.attempts * Math.min(1800, reservedTokens)))) } }));
-      const output = this.validateModel(response.output, initial.evidenceGroups.map(e => e.id));
+      const output = await measureStage('validation', async () => this.validateModel(response.output, initial.evidenceGroups.map(e => e.id)));
       if (purpose === 'practice') {
         const payload = { questions: output.questions }, draft = practiceAssessmentDraftSchema.safeParse(payload);
         if (!draft.success) {
@@ -418,10 +425,10 @@ export class WorkflowRepository {
         await add('examiner', output.practiceFeedback.feedback, output.evidenceIds, ['Advisory practice feedback only. No official grade or verified topic mastery was modified.', ...(this.env.AI_PROVIDER === 'mock' ? ['Mock mode does not evaluate semantic correctness; no practice score is invented.'] : ['AI evaluation must be reviewed and may be incorrect.'])]);
       }
       await check();
-      const current = await this.dependencies.twin(actor, initial.command.selection);
+      const current = await measureStage('evidence_retrieval', () => this.dependencies.twin(actor, initial.command.selection));
       if (this.fingerprint(current, initial.command) !== initial.evidenceFingerprint) throw changed();
       await this.event(initial.id, 'persistence_started', agent, 'Validated workflow output is entering its authorization-fenced persistence transaction.');
-      await this.finish(actor, initial, outputs, calculated, proposed, questions, evaluation, performanceScenario);
+      await measureStage('transactional_persistence', () => this.finish(actor, initial, outputs, calculated, proposed, questions, evaluation, performanceScenario));
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

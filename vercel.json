@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "fluid": true,
+  "regions": [
+    "bom1"
+  ],
+  "installCommand": "npm ci --include=dev",
+  "buildCommand": "",
+  "outputDirectory": "vercel-static",
+  "functions": {
+    "api/index.mjs": {
+      "maxDuration": 180,
+      "includeFiles": "{backend/dist/backend/src/**,backend/dist/package.json,shared/dist/**}",
+      "installCommand": "npm ci --include=dev"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api/index"
+    }
+  ]
+}

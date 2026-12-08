@@ -189,3 +189,32 @@ describe('Phase07.2 institutional governance, memory and mocked transports only'
     expect(groq).toHaveBeenCalledTimes(1); expect(cloudflare).not.toHaveBeenCalled();
   });
 });
+
+
+describe('Phase07.4 bounded governance IO preserves authorization', () => {
+  it('reads independent sources concurrently with a maximum batch of eight and no writes', async () => {
+    const f = fixture(), source = f.store.records.get('subjects/python'); if (!source) throw new Error('Missing subject fixture');
+    const subjects = ['python', ...Array.from({ length: 20 }, (_value, index) => `extra${index}`)];
+    for (const id of subjects.slice(1)) f.store.records.set(`subjects/${id}`, { ...source, id });
+    const before = structuredClone([...f.store.records]), original = f.store.get.bind(f.store);
+    let pending = 0, maximum = 0;
+    const get = vi.spyOn(f.store, 'get').mockImplementation(async path => {
+      pending++; maximum = Math.max(maximum, pending);
+      try { await Promise.resolve(); return await original(path); } finally { pending--; }
+    });
+    await expect(authorizeWorkflowEvidence(f.store, f.env, f.student.uid, { institutionId: scope, studentId: f.student.uid, subjectIds: subjects }, { goals: [], topicMastery: [] }, [{ sourceIds: ['attendance', 'result'] }])).resolves.toMatchObject({ externalAIEligible: true });
+    expect(maximum).toBe(8); expect([...f.store.records]).toEqual(before);
+    expect(get.mock.calls.filter(([path]) => path === 'users/student')).toHaveLength(1);
+    expect(get.mock.calls.filter(([path]) => path === 'classrooms/room')).toHaveLength(1);
+  });
+  it('rechecks fresh policy and mixed evidence rather than reusing a successful authorization', async () => {
+    const f = fixture(); await f.authorize();
+    const attendance = f.store.records.get('attendanceRecords/attendance'); if (!attendance) throw new Error('Missing attendance fixture');
+    f.store.records.set('attendanceRecords/attendance', { ...attendance, synthetic: false });
+    await expect(f.authorize()).rejects.toMatchObject({ code: 'AI_DATA_CLASS_MISMATCH' });
+    f.store.records.set('attendanceRecords/attendance', attendance);
+    const institution = f.store.records.get(`institutions/${scope}`); if (!institution) throw new Error('Missing institution fixture');
+    f.store.records.set(`institutions/${scope}`, { ...institution, externalAIBlocked: true });
+    await expect(f.authorize()).rejects.toMatchObject({ code: 'AI_PRIVACY_POLICY' });
+  });
+});

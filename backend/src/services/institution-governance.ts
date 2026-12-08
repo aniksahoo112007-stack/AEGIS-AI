@@ -4,9 +4,15 @@ import type { AcademicReader, AcademicStore } from '../repositories/academic-sto
 import type { Env } from '../config/env.js';
 import { ApiError } from '../utils/errors.js';
 const listed = (csv: string, value: string) => csv.split(',').map(v => v.trim()).filter(Boolean).includes(value);
+/** Bounded independent reads only; no cross-request cache or authorization reuse. */
+async function readBatch<T, R>(items: T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let offset = 0; offset < items.length; offset += 8) results.push(...await Promise.all(items.slice(offset, offset + 8).map(read)));
+  return results;
+}
 export const governancePath = (scope: string) => `institutionDataGovernance/${scope}`;
 export async function institutionGovernance(reader: AcademicReader, env: Env, scope: string): Promise<DataGovernanceStatus> {
-  const institution = await reader.get(`institutions/${scope}`), row = await reader.get(governancePath(scope));
+  const [institution, row] = await Promise.all([reader.get(`institutions/${scope}`), reader.get(governancePath(scope))]);
   const parsed = institutionDataPolicySchema.safeParse(row?.data), policy = parsed.success && parsed.data.institutionId === scope ? parsed.data : null;
   const local = !row && env.FIREBASE_MODE === 'emulator' && institution?.data.synthetic !== false;
   const classification = policy?.classification ?? (local ? 'synthetic_demo' : 'institutional');
@@ -67,17 +73,18 @@ export async function authorizeWorkflowEvidence(reader: AcademicReader, env: Env
   const policy = await institutionGovernance(reader, env, scope.institutionId);
   if (!policy.externalAIEligible) throw new ApiError(403, 'AI_PRIVACY_POLICY', 'Institutional governance or global policy blocks external academic AI processing. Review Institution Settings.');
   const synthetic = policy.classification === 'synthetic_demo', institutionId = scope.institutionId;
-  for (const uid of new Set([actorId, scope.studentId])) {
-    const row = await reader.get(`users/${uid}`); assertDataClass(institutionId, synthetic, row?.data);
+  for (const row of await readBatch([...new Set([actorId, scope.studentId])], uid => reader.get(`users/${uid}`))) {
+    assertDataClass(institutionId, synthetic, row?.data);
     if (row?.data.status !== 'active' || row.data.passwordChangeRequired || row.data.deletionOperation) throw new ApiError(403, 'AI_SCOPE_DENIED', 'Current account authorization is unavailable.');
   }
   const subjectIds = new Set(scope.subjectIds), classrooms = new Set<string>(), seen = new Set<string>();
-  for (const subjectId of subjectIds) {
-    const row = await reader.get(`subjects/${subjectId}`); assertDataClass(institutionId, synthetic, row?.data);
+  const subjectRows = await readBatch([...subjectIds], async subjectId => ({ subjectId, row: await reader.get(`subjects/${subjectId}`) }));
+  for (const { subjectId, row } of subjectRows) {
+    assertDataClass(institutionId, synthetic, row?.data);
     if (typeof row?.data.classroomId !== 'string') throw new ApiError(403, 'AI_DATA_CLASS_MISMATCH', 'Subject evidence is incomplete.');
     classrooms.add(row.data.classroomId); seen.add(subjectId);
   }
-  for (const classroomId of classrooms) assertDataClass(institutionId, synthetic, (await reader.get(`classrooms/${classroomId}`))?.data);
+  for (const row of await readBatch([...classrooms], classroomId => reader.get(`classrooms/${classroomId}`))) assertDataClass(institutionId, synthetic, row?.data);
   const query = async (collection: string, fields: { field: string; op: '=='; value: string }[], limit: number) => {
     const rows = await reader.query({ collection, filters: [{ field: 'institutionId', op: '==', value: institutionId }, ...fields], limit: limit + 1 });
     if (rows.length > limit) throw new ApiError(422, 'AI_EVIDENCE_WINDOW', 'Narrow the evidence scope before external processing.');
@@ -90,17 +97,18 @@ export async function authorizeWorkflowEvidence(reader: AcademicReader, env: Env
     for (const row of rows) assertDataClass(institutionId, synthetic, row.data);
   }
   const goalIds = new Set(snapshot.goals.map(goal => goal.id)), topicIds = new Set(snapshot.topicMastery.map(topic => topic.topicId)), foundTopics = new Set<string>();
-  for (const collection of ['attendanceRecords', 'assessmentAttempts', 'personalGoals', 'studentTopicMastery']) {
-    const rows = await query(collection, [{ field: 'studentId', op: '==', value: scope.studentId }], collection === 'personalGoals' || collection === 'studentTopicMastery' ? 100 : 1000);
+  const sources = await Promise.all(['attendanceRecords', 'assessmentAttempts', 'personalGoals', 'studentTopicMastery'].map(async collection => ({
+    collection, rows: await query(collection, [{ field: 'studentId', op: '==', value: scope.studentId }], collection === 'personalGoals' || collection === 'studentTopicMastery' ? 100 : 1000),
+  })));
+  for (const { collection, rows } of sources) {
     for (const row of rows) {
       const selected = collection === 'personalGoals' ? goalIds.has(row.id) : collection === 'studentTopicMastery' ? typeof row.data.topicId === 'string' && topicIds.has(row.data.topicId) : subjectIds.has(String(row.data.subjectId)) && classrooms.has(String(row.data.classroomId));
       if (selected) { assertDataClass(institutionId, synthetic, row.data); seen.add(row.id); if (collection === 'studentTopicMastery' && typeof row.data.topicId === 'string') foundTopics.add(row.data.topicId); }
     }
   }
   if ([...topicIds].some(topicId => !foundTopics.has(topicId))) throw new ApiError(403, 'AI_DATA_CLASS_MISMATCH', 'Topic source classification could not be verified.');
-  for (const topicId of topicIds) assertDataClass(institutionId, synthetic, (await reader.get(`learningTopics/${topicId}`))?.data);
-  for (const classroomId of classrooms) {
-    const rows = await query('assessments', [{ field: 'classroomId', op: '==', value: classroomId }], 1000);
+  for (const row of await readBatch([...topicIds], topicId => reader.get(`learningTopics/${topicId}`))) assertDataClass(institutionId, synthetic, row?.data);
+  for (const rows of await readBatch([...classrooms], classroomId => query('assessments', [{ field: 'classroomId', op: '==', value: classroomId }], 1000))) {
     for (const row of rows) if (subjectIds.has(String(row.data.subjectId)) && ['published', 'closed'].includes(String(row.data.status))) { assertDataClass(institutionId, synthetic, row.data); seen.add(row.id); }
   }
   if ([...groups.flatMap(group => group.sourceIds), ...goalIds].some(sourceId => !seen.has(sourceId))) throw new ApiError(403, 'AI_DATA_CLASS_MISMATCH', 'Current source classification could not be verified.');

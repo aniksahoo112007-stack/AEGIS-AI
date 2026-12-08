@@ -1,6 +1,9 @@
+import express from 'express';
+import { createServerlessHandler } from '../src/serverless.js';
+import { withExecutionContext, type StageMeasurement } from '../src/utils/execution-context.js';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { workflowStartSchema, workflowDecisionSchema, practiceSubmitSchema, practiceAssessmentDraftSchema, type UserProfile } from '@aegis/shared';
+import { workflowStartSchema, workflowRunSchema, workflowDecisionSchema, practiceSubmitSchema, practiceAssessmentDraftSchema, type UserProfile } from '@aegis/shared';
 import { CommandCenterRepository, recordKey } from '../src/repositories/command-center.js';
 import { MemoryAcademicStore } from './academic-store.js';
 import { parseEnv } from '../src/config/env.js';
@@ -582,5 +585,121 @@ describe('Phase 04.3 bounded immutable-submission evaluation recovery', () => {
     const retry = await restarted.recoverPractice(f.student, practiceId, f.context(), randomUUID()); await restarted.settle(retry.id);
     expect((await restarted.practice(f.student, practiceId)).status).toBe('evaluated');
     expect((await restarted.detail(f.student, run.id)).run.status).toBe('expired');
+  });
+});
+
+
+describe('Phase07.4 serverless workflow retention with durable Firestore-shaped state', () => {
+  function holdProvider() {
+    let release!: () => void, entered!: () => void;
+    const gate = new Promise<void>(done => { release = done; }), started = new Promise<void>(done => { entered = done; });
+    const mock = new MockAIProvider(), generate = vi.fn<AIProvider['generate']>(async input => { entered(); await gate; return mock.generate(input); });
+    return { generate, release, started };
+  }
+  it('keeps a real Express workflow running after HTTP 202 closes its request signal', async () => {
+    const provider = holdProvider(), f = workflowFixture(provider), retained: Promise<unknown>[] = [];
+    vi.spyOn(f.center, 'workflows').mockReturnValue(f.repository);
+    const application = createApp({ env: parseEnv(localEnv), commandCenter: f.center,
+      verifyToken: async () => decodedToken(f.student.uid, { role: 'student', institutionId: f.student.institutionId, email_verified: true }),
+      users: { ensure: async () => f.student.profile, updateOwn: async () => f.student.profile },
+      academics: { dashboard: async () => { throw new Error('No dashboard call expected'); } },
+    });
+    const handler = createServerlessHandler(async () => application, work => { retained.push(work); }), adapter = express();
+    adapter.use((req, res) => { void handler(req, res); });
+    const response = await injectHttp(adapter, '/api/v1/ai/runs', { method: 'PATCH', headers: { Authorization: 'Bearer synthetic-test-token', 'Content-Type': 'application/json' }, body: JSON.stringify(f.request()) });
+    expect(response.status).toBe(202);
+    const payload: unknown = await response.json();
+    const accepted = z.object({ success: z.literal(true), data: workflowRunSchema, requestId: z.string().uuid() }).parse(payload);
+    await provider.started; expect(retained).toHaveLength(1);
+    expect((await f.repository.detail(f.student, accepted.data.id)).run.status).toBe('running');
+    provider.release(); await Promise.all(retained);
+    expect((await f.center.workflows(provider).detail(f.student, accepted.data.id)).run.status).toBe('completed');
+    expect(provider.generate).toHaveBeenCalledTimes(1);
+  });
+  it('retains the full execution, cleanup and completion after an accepted request', async () => {
+    const provider = holdProvider(), f = workflowFixture(provider), retained: Promise<unknown>[] = [], measurements: StageMeasurement[] = [];
+    const run = await withExecutionContext({ requestId: 'server-generated-fixture', retain: work => { retained.push(work); }, report: value => measurements.push(value) }, () => f.repository.start(f.student, f.request(), f.context()));
+    await provider.started; expect(retained).toHaveLength(1);
+    expect((await f.repository.detail(f.student, run.id)).run.status).toBe('running');
+    provider.release(); await Promise.all(retained);
+    const reconstructed = f.center.workflows(provider);
+    expect((await reconstructed.detail(f.student, run.id)).run.status).toBe('completed');
+    expect(provider.generate).toHaveBeenCalledTimes(1);
+    const leases = [...f.store.records].filter(([path]) => path.startsWith('agentExecutionBudgets/'));
+    expect(leases.every(([, row]) => Array.isArray(row.leases) && row.leases.length === 0)).toBe(true);
+    expect(measurements.map(value => value.stage)).toEqual(expect.arrayContaining(['authorization', 'evidence_retrieval', 'governance_authorization', 'provider_inference', 'validation', 'transactional_persistence']));
+    expect(measurements.every(value => value.requestId === 'server-generated-fixture')).toBe(true);
+    expect(JSON.stringify(measurements)).not.toContain('Python');
+  });
+  it('deduplicates simultaneous invocations across independently constructed repositories', async () => {
+    const provider = holdProvider(), f = workflowFixture(provider), second = f.center.workflows(provider), command = f.request(), retained: Promise<unknown>[] = [];
+    const [a, b] = await withExecutionContext({ retain: work => { retained.push(work); } }, () => Promise.all([
+      f.repository.start(f.student, command, f.context()), second.start(f.student, command, f.context()),
+    ]));
+    expect(a.id).toBe(b.id); expect(retained).toHaveLength(1); await provider.started;
+    expect(provider.generate).toHaveBeenCalledTimes(1); provider.release(); await Promise.all(retained);
+    expect((await second.detail(f.student, a.id)).run.status).toBe('completed');
+    expect([...f.store.records.keys()].filter(path => path.startsWith('agentWorkflowRuns/'))).toHaveLength(1);
+    expect((await second.start(f.student, command, f.context())).id).toBe(a.id); expect(provider.generate).toHaveBeenCalledTimes(1);
+  });
+  it('enforces the existing total deadline on retained work without a hidden restart', async () => {
+    const generate = vi.fn<AIProvider['generate']>(async () => new Promise(() => undefined));
+    const f = workflowFixture({ generate }, { AI_WORKFLOW_TIMEOUT_MS: '100' }), retained: Promise<unknown>[] = [];
+    const run = await withExecutionContext({ retain: work => { retained.push(work); } }, () => f.repository.start(f.student, f.request(), f.context()));
+    await Promise.all(retained);
+    expect((await f.center.workflows({ generate }).detail(f.student, run.id)).run).toMatchObject({ status: 'expired', result: null, error: { code: 'AI_WORKFLOW_EXPIRED' } });
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+  it('honors cancellation on another instance before transactional result publication', async () => {
+    const provider = holdProvider(), f = workflowFixture(provider), retained: Promise<unknown>[] = [];
+    const run = await withExecutionContext({ retain: work => { retained.push(work); } }, () => f.repository.start(f.student, f.request(), f.context()));
+    await provider.started; const otherInstance = f.center.workflows(provider);
+    await otherInstance.cancel(f.student, run.id, f.context()); provider.release(); await Promise.all(retained);
+    expect((await otherInstance.detail(f.student, run.id)).run).toMatchObject({ status: 'cancelled', result: null });
+    expect(provider.generate).toHaveBeenCalledTimes(1);
+  });
+  it('fails closed when the platform refuses background retention', async () => {
+    const provider = new MockAIProvider(), generate = vi.spyOn(provider, 'generate'), f = workflowFixture(provider);
+    await expect(withExecutionContext({ retain: () => { throw new Error('platform context unavailable'); } }, () => f.repository.start(f.student, f.request(), f.context()))).rejects.toMatchObject({ code: 'AI_EXECUTION_UNAVAILABLE', status: 503 });
+    expect(generate).not.toHaveBeenCalled();
+    const saved = [...f.store.records].find(([path]) => path.startsWith('agentWorkflowRuns/'))?.[1];
+    expect(saved).toMatchObject({ status: 'cancelled', result: null });
+  });
+  it('expires an abandoned durable lease on inspection without redispatching inference', async () => {
+    const provider = new MockAIProvider(), generate = vi.spyOn(provider, 'generate'), f = workflowFixture(provider);
+    const run = await f.repository.start(f.student, f.request(), f.context()); await f.repository.settle(run.id);
+    const saved = f.store.records.get(`agentWorkflowRuns/${run.id}`); if (!saved) throw new Error('Missing durable fixture');
+    f.store.records.set(`agentWorkflowRuns/${run.id}`, { ...saved, status: 'running', result: null, completedAt: null, leaseExpiresAt: new Date(Date.now() - 1000).toISOString() });
+    const reconstructed = f.center.workflows(provider), calls = generate.mock.calls.length;
+    expect((await reconstructed.detail(f.student, run.id)).run).toMatchObject({ status: 'expired', result: null });
+    expect(generate).toHaveBeenCalledTimes(calls);
+    await expect(reconstructed.detail(f.other, run.id)).rejects.toMatchObject({ status: 403 });
+    await expect(reconstructed.detail({ ...f.student, institutionId: 'another-institution' }, run.id)).rejects.toMatchObject({ status: 403 });
+  });
+  it('preserves Groq-to-Cloudflare failover within the retained shared attempt budget', async () => {
+    const env = parseEnv({ ...localEnv, AI_PROVIDER: 'auto', AI_PROVIDER_ORDER: 'groq,cloudflare', AI_PROVIDER_ALLOWLIST: 'groq,cloudflare', GROQ_API_KEY: 'synthetic-key', GROQ_MODEL: 'openai/gpt-oss-20b', CLOUDFLARE_ACCOUNT_ID: 'synthetic-account', CLOUDFLARE_API_TOKEN: 'synthetic-token', CLOUDFLARE_AI_MODEL: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', AI_FREE_TIER_CONFIRMED: 'groq,cloudflare', AI_FREE_MODELS: 'groq:openai/gpt-oss-20b,cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast', AI_JSON_SCHEMA_MODELS: 'groq:openai/gpt-oss-20b', AI_JSON_OBJECT_MODELS: 'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast', AI_SYNTHETIC_INSTITUTIONS: 'institution-a', AI_WORKFLOW_TIMEOUT_MS: '45000' });
+    const groq = vi.fn(async () => { throw new ProviderError('AI_NETWORK_ERROR', true); });
+    const cloudflare = vi.fn(async (request: TransportRequest): Promise<RawCompletion> => ({ output: { summary: 'Recorded evidence supports a cautious review.', evidenceIds: request.input.evidence.map(row => row.id), uncertainty: 'conditional', recommendations: [], requiresHumanApproval: true }, actualModel: request.model.id, upstream: null, httpStatus: 200, usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 } }));
+    const provider = createGateway(env, { groq: { complete: groq, connectivity: async () => undefined }, cloudflare: { complete: cloudflare, connectivity: async () => undefined } });
+    const f = workflowFixture(provider, { AI_PROVIDER: 'auto', AI_SYNTHETIC_INSTITUTIONS: 'institution-a', AI_WORKFLOW_TIMEOUT_MS: '45000' }), retained: Promise<unknown>[] = [];
+    // Tier confirmation and exact model approval are independent free-only gates.
+    expect(env.AI_FREE_ONLY).toBe(true); expect(env.AI_ALLOW_PAID).toBe(false);
+    for (const id of ['groq', 'cloudflare']) expect(provider.describe().providers.find(value => value.id === id)).toMatchObject({ configured: true, enabled: true, approved: true, circuit: 'closed', models: [{ freeEligible: true, structured: id === 'groq' ? 'json_schema' : 'json_object' }] });
+    expect(await f.repository.configuration(f.student)).toMatchObject({ routingReady: true, governance: { classification: 'synthetic_demo', externalAIEligible: true } });
+    const run = await withExecutionContext({ retain: work => { retained.push(work); } }, () => f.repository.start(f.student, f.request(), f.context()));
+    expect(retained).toHaveLength(1);
+    await Promise.all(retained);
+    const saved = (await f.center.workflows(provider).detail(f.student, run.id)).run;
+    expect(saved).toMatchObject({ status: 'completed', providerMode: 'cloudflare', error: null, usage: { modelAttempts: 2, usageComplete: false } });
+    expect(groq).toHaveBeenCalledTimes(1); expect(cloudflare).toHaveBeenCalledTimes(1);
+    expect(saved.providerAttempts.map(attempt => [attempt.provider, attempt.state])).toEqual([['groq', 'failed'], ['cloudflare', 'succeeded']]);
+    expect(saved.providerAttempts[0]).toMatchObject({ error: 'AI_NETWORK_ERROR', usage: null });
+    expect(saved.usage.modelAttempts).toBe(groq.mock.calls.length + cloudflare.mock.calls.length);
+    expect(saved.usage.reportedTotalTokens).toBe(30);
+    expect(saved.usage.reservedAttempts).toBeLessThanOrEqual(env.AI_WORKFLOW_MAX_CALLS);
+    expect(saved.usage.reservedOutputTokens).toBeLessThanOrEqual(env.AI_WORKFLOW_MAX_OUTPUT_TOKENS);
+    expect(saved.providerAttempts.filter(attempt => attempt.state === 'failed')).toHaveLength(1);
+    expect(saved.providerAttempts.find(attempt => attempt.state === 'succeeded')).toMatchObject({ provider: 'cloudflare', error: null });
+    expect(f.store.records.get('assessmentAttempts/result4')?.score).toBe(24);
   });
 });

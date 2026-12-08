@@ -10,6 +10,7 @@ const envSchema = z.object({
   FIREBASE_MODE: z.enum(['emulator', 'production']).default('emulator'),
   FIREBASE_PROJECT_ID: z.string().regex(/^[a-z][a-z0-9-]{4,62}$/).default('demo-aegis-ai'),
   FIREBASE_AUTH_EMULATOR_HOST: localHost.optional(), FIRESTORE_EMULATOR_HOST: localHost.optional(),
+  FIREBASE_SERVICE_ACCOUNT_JSON: z.string().min(1).optional(),
   FIREBASE_CLOUD_APPROVED: flag(false), FIREBASE_CREDENTIAL_PROJECT_ID: z.string().optional(), FIREBASE_WEB_API_KEY: z.string().optional(),
   EMAIL_ENABLED: flag(false), EMAIL_LIVE_APPROVED: flag(false), EMAIL_APPROVED_RECIPIENTS: csv,
   BREVO_API_KEY: z.string().optional(), BREVO_SENDER_EMAIL: z.email().optional(), BREVO_SENDER_NAME: z.string().min(2).max(80).default('AEGIS AI'),
@@ -48,6 +49,7 @@ const envSchema = z.object({
 }).superRefine((v, ctx) => {
   const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
   if (v.FIREBASE_MODE === 'emulator') {
+    if (v.FIREBASE_SERVICE_ACCOUNT_JSON) issue('Server service-account credentials are forbidden in emulator mode');
     if (!v.FIREBASE_PROJECT_ID.startsWith('demo-')) issue('Emulators require a demo-* project');
     if (!v.FIREBASE_AUTH_EMULATOR_HOST || !v.FIRESTORE_EMULATOR_HOST) issue('Both loopback emulator hosts are required');
     if (v.NODE_ENV === 'production') issue('Emulators are forbidden in production');
