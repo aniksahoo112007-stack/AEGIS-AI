@@ -20,5 +20,8 @@
       "source": "/(.*)",
       "destination": "/api/index"
     }
-  ]
+  ],
+  "env": {
+    "NODE_OPTIONS": "--experimental-require-module"
+  }
 }

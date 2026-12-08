@@ -225,3 +225,94 @@ npm test
 ```
 
 All listed focused suites use isolated fixtures/mocked transports; no live integration or provider-quota test is selected. Record actual results after execution. No deployment, cloud record, frontend, CSS, secret, Render configuration or production gateway change is part of this repair.
+
+
+## Phase07.4.2 — production module-loader compatibility
+
+8 December 2026. Operator reports a successful Vercel build/deployment followed by HTTP500 FUNCTION_INVOCATION_FAILED even for GET /health. The supplied runtime stack is ERR_REQUIRE_ESM from jwks-rsa/src/utils.js requiring jose/dist/webapi/index.js. This supersedes the earlier “not deployed” status only as an operator observation; no repaired deployment or HTTP200 is claimed.
+
+### Exact dependency evidence
+
+| Package | Current locked version | Published latest inspected | Relevant contract |
+| --- | --- | --- | --- |
+| firebase-admin | 14.5.1 | 14.5.1 | Node >=22; requires jwks-rsa ^4.0.1 |
+| jwks-rsa | 4.1.0 | 4.1.0 | CommonJS; requires jose ^6.1.3; Node ^20.19.0 / ^22.12.0 / >=23 |
+| jose | 6.2.19 | 6.3.1 | ESM-only; current supported major is v6 |
+| jose compatibility alternative | not installed/selected | v5.10.0 last v5 inspected | Dual CJS/ESM, but no longer listed for security updates |
+
+These are exact lockfile and registry/source observations. The executor-visible node_modules tree does not expose installed manifests for these packages; no npm ls command or deployed filesystem inspection ran. Verify actual operator installation and bundled versions with the commands below. An npm ci from this unchanged lock should resolve the listed current versions; a successful clean install and artifact review remain required, not assumed executed.
+
+The npm source archives for Admin14.5.1, JWKS4.1.0, JOSE6.2.19 and JOSE5.10.0 were downloaded into memory for source inspection and checked against registry SHA512 integrity. Selected public source/metadata is saved under artifacts/phase0742. No package was installed, executed or written into node_modules.
+
+### Confirmed cause and repair choice
+
+The static import graph is API index -> serverless runtime -> Firebase auth -> token-verifier -> utils/jwt -> jwks-rsa -> src/utils.js -> require('jose'). JWKS also uses JOSE decoders in its passport integration. This occurs before Express creates the /health route or the serverless initialization error handler can run. Build/typechecking alone does not exercise the deployed loader.
+
+Node24 normally supports requiring synchronous ESM graphs. Vercel's documented default disables this interoperability. JOSE6 is ESM-only and JWKS4 relies on that Node feature. The operator stack matches this incompatibility; exact production process flags were not inspected. This is not evidence of incorrect Firebase credentials, Firestore IAM, AI failure or an inherently incompatible Node24 release.
+
+Both linked upstream issues remain open and auth0/node-jwks-rsa PR508 (lazy dynamic imports) is unreleased in the latest published4.1.0. Upgrading Admin to its already-locked latest cannot fix this. JOSE6.3.1 is still ESM-only, so an unrelated version refresh would not remove the loader requirement.
+
+A scoped npm override `jwks-rsa -> jose5.10.0` was evaluated. Its published require exports support the four APIs JWKS uses: importJWK, exportSPKI, decodeJwt and decodeProtectedHeader; JWKS handles both KeyObject and CryptoKey results. It could avoid the synchronous-ESM requirement without globally downgrading other JOSE consumers. However, the current JOSE security policy lists only v6 for security updates. Neither the older4.15.9 issue workaround nor5.10.0 was selected. No private fork, unpublished PR tarball, manual node_modules patch or weakened token verification was introduced.
+
+**Chosen maintained-chain repair:** keep all dependency versions and package-lock.json unchanged; enable native require(ESM) with Vercel's documented nonsecret startup option:
+
+```text
+NODE_OPTIONS=--experimental-require-module
+```
+
+vercel.json now records this under its runtime env property. This applies to the separate Vercel backend function and is not a Render environment change. Vercel still supports this property, although it is in the legacy section and recommends Project Settings for environment management. Review/apply the same startup option in the backend project's Environment Variables settings. If NODE_OPTIONS already has legitimate flags, preserve them and merge the required flag; resolve contradictory --no-experimental-require-module settings. Do not print other values, modify secret files, remove telemetry flags or set process.env.NODE_OPTIONS inside application JavaScript: startup configuration must take effect before imports.
+
+This restores an ordinary Node module-loading capability. It does not disable TLS, JWT algorithms/signatures, token expiry, Firebase revoked-token verification, IAM, profile status/roles, institution boundaries or governance. The existing verifyIdToken(token, true) call and all application auth code remain byte-unchanged. No new dependency, engine change, timeout, provider, retry or execution-policy change is needed.
+
+### Security review limits
+
+The current upstream security policy lists v6 only. Exact-version GitHub reviewed-advisory queries for jose6.2.19 and5.10.0 returned zero results during this read-only review; responses are saved in artifacts/phase0742. This is not a complete dependency audit, a future security guarantee, or a claim that unsupported v5 is maintained. No npm audit, executable scan or production cryptographic acceptance test was run. Keep normal operator security-update review; remove the compatibility option only after an upstream/runtime replacement is verified in the actual artifact.
+
+### Regression source
+
+New backend/tests/firebase-module-loading.test.ts runs actual Node child-process loaders when an operator executes it; Vitest's transformed imports alone could hide the defect. The positive probe takes the startup flag from the Vercel configuration, requires the real Firebase Auth/App/Firestore entrypoints, resolves JWKS/JOSE from the actual Firebase dependency location, and checks CommonJS/ESM function identity. It exercises JWKS's actual signing-key conversion with a freshly generated synthetic RSA2048 key, accepts its valid signature and rejects tampered input, and checks the JOSE APIs used by JWKS. No generated key/token is logged, persisted or submitted anywhere; only safe result/version fields are emitted. No Firebase app, credentials, OAuth request or live token verification is initialized.
+
+A separate disabled-feature control expects ERR_REQUIRE_ESM from the current chain, reproducing Vercel's problematic loading mode even on a normal Node24 machine where the default would hide it. Child processes inherit the operator environment unchanged; the loader flag under test is the only runtime behavior selected. No telemetry disablement, skipped test, unsafe cast, authentication stub or production fallback is added. The crypto fixture checks key/API compatibility; it does not establish live Firebase login, revocation or authorization acceptance.
+
+### Files and preservation
+
+This repair changes only vercel.json, new backend/tests/firebase-module-loading.test.ts, AGENTS.md and this report. package.json/package-lock.json, Node24 engine, bom1, Fluid,180-second host limit, entrypoint/bundling/includeFiles/build scripts, waitUntil context/retention, Firestore fencing/recovery, performance optimizations, provider code, frontend/CSS, rules/indexes and existing Render/onboarding/email source are preserved. The operator's pre-existing .gitignore addition is untouched. No cloud, local HTTPS or secret environment file changes occurred.
+
+Recovery: artifacts/phase0742/before.json and01-before.zip, followed by02-runtime-repair.zip and final.json. These preserve source, not database records. Never restore them over newer valid source.
+
+### Operator verification and activation (not executed here)
+
+All existing executor/telemetry restrictions remain binding. The following commands are for the operator's trusted local environment after its approval review; the agent did not run them or indirect substitutes. No live API, Firebase data, email or AI request occurred during this task.
+
+```powershell
+Set-Location 'C:\Users\aniks\OneDrive\Desktop\AEGIS AI'
+npm ls firebase-admin jwks-rsa jose
+npm exec -w @aegis/backend -- vitest run --config vitest.config.ts tests/firebase-module-loading.test.ts tests/firebase-serverless.test.ts tests/serverless.test.ts tests/managed-auth.test.ts tests/data-governance.test.ts tests/workflows.test.ts
+npm run typecheck
+npm run lint
+npm test
+npm run build:vercel
+node --experimental-require-module --input-type=module -e "await import('./api/index.mjs'); console.log('Backend entry imports loaded')"
+```
+
+The final import-only smoke loads the compiled entry but does not invoke its handler, create a Firebase app or assert readiness. If the installation is stale/incomplete, the operator can run `npm ci --include=dev` from the unchanged lock before the commands. A clean CI install is also an acceptance gate; no reinstall was performed here. The negative loader control is intentionally caught by the regression and should not be interpreted as a failed acceptance check.
+
+For a build-output review, use the existing operator-controlled `vercel pull --yes --environment=preview` and `vercel build` process after privately reviewing linked project/environment scope. Do not deploy automatically. Check the generated function's runtime environment includes the startup option and the traced auth/JWKS/JOSE graph is included, with Node24/bom1/Fluid/maxDuration180 preserved. No dependency override or bundling transformation is required. The built artifact itself and Vercel's runtime application of NODE_OPTIONS remain unverified until the operator runs those checks.
+
+In Vercel, open the **aegis-ai-api backend project only**, then Settings -> Environment Variables. Set/review NODE_OPTIONS with the documented option for Production and any intended Preview environment, preserving other legitimate options. Runtime env in vercel.json is also recorded for repeatable source deployments; never copy credentials into this file. Redeploy manually so a new process receives the startup setting. Merely updating a variable or assigning process.env after startup cannot fix an already-running process. The existing deployed code can use the Project Settings repair without any cryptographic package downgrade; do not switch the public frontend, redeploy Render or alter Firebase data.
+
+After operator-controlled redeployment:
+
+```powershell
+$apiBase = 'https://aegis-ai-api.vercel.app'
+$health = Invoke-WebRequest "$apiBase/health"
+[pscustomobject]@{ Endpoint = 'health'; Status = $health.StatusCode; RequestId = $health.Headers['X-Request-Id'] }
+$ready = Invoke-WebRequest "$apiBase/ready"
+[pscustomobject]@{ Endpoint = 'ready'; Status = $ready.StatusCode; RequestId = $ready.Headers['X-Request-Id'] }
+```
+
+Require actual HTTP200 from **both** endpoints and absence of ERR_REQUIRE_ESM in the new deployment logs. Health200 alone does not establish credentials, IAM or auth readiness. Ready503 after the loader repair is a separate sanitized dependency/IAM/configuration problem and must remain a blocker. Then perform separately authorized managed-account login, revoked/suspended/foreign-institution denial and synthetic Copilot acceptance using the existing plan. No live acceptance result is claimed here.
+
+**Actual results:** source/package/archive/advisory/documentation inspection only. Regression tests, clean install, typecheck, lint, build, Vercel bundling, runtime flag activation and deployed /health plus /ready checks are UNEXECUTED by this agent. No commit, push, merge, deployment, billing or paid service action occurred.
+
+References reviewed: [Firebase issue3181](https://github.com/firebase/firebase-admin-node/issues/3181), [JWKS issue507](https://github.com/auth0/node-jwks-rsa/issues/507), [unreleased PR508](https://github.com/auth0/node-jwks-rsa/pull/508), [Vercel native ESM option](https://vercel.com/docs/functions/runtimes/node-js/advanced-node-configuration), [Vercel runtime env property](https://vercel.com/docs/project-configuration/vercel-json#env), [JOSE security support](https://github.com/panva/jose/security), and npm registry metadata/source integrity for the exact versions listed above.

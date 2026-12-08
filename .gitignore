@@ -22,3 +22,6 @@ test-results/
 
 # Local Vercel linkage, pulled secrets and generated deployment output.
 .vercel/
+
+.vercel
+.env*
