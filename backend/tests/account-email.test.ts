@@ -4,15 +4,24 @@ import { userSchema, accountEmailRequestSchema } from '@aegis/shared';
 import { AccountEmailRepository } from '../src/repositories/account-email.js';
 import { accountEmailTemplate, brevoTransport, MailDeliveryError, type AccountEmailActions, type MailTransport } from '../src/services/account-email.js';
 import { MemoryAcademicStore } from './academic-store.js';
+import type { AcademicTransaction } from '../src/repositories/academic-store.js';
 import { parseEnv } from '../src/config/env.js';
 import type { Principal } from '../src/middleware/auth.js';
-function fixture(enabled = true, approvedRecipients = 'student@example.test') {
+import { z } from 'zod';
+import express from 'express';
+import { createApp } from '../src/app.js';
+import { createServerlessHandler } from '../src/serverless.js';
+import { decodedToken } from './fixtures.js';
+import { injectHttp } from './inject-http.js';
+import { ApiError } from '../src/utils/errors.js';
+import { withEmailDiagnostics, type EmailDiagnostic } from '../src/services/email-diagnostics.js';
+function fixture(enabled = true, approvedRecipients = 'student@example.test', store = new MemoryAcademicStore()) {
   const env = parseEnv({ NODE_ENV: 'test', FIREBASE_MODE: 'production', FIREBASE_PROJECT_ID: 'synthetic-cloud', FIREBASE_CLOUD_APPROVED: 'true', FIREBASE_CREDENTIAL_PROJECT_ID: 'synthetic-cloud', FIREBASE_WEB_API_KEY: 'synthetic-public', EMAIL_ENABLED: String(enabled), EMAIL_LIVE_APPROVED: 'true', EMAIL_APPROVED_RECIPIENTS: approvedRecipients, BREVO_API_KEY: 'synthetic-mail-key', BREVO_SENDER_EMAIL: 'sender@example.test', APP_BASE_URL: 'https://app.example.test' });
-  const store = new MemoryAcademicStore(), at = '2026-01-01T00:00:00.000Z', profile = userSchema.parse({ id: 'student', email: 'student@example.test', displayName: 'Student', role: 'student', institutionId: 'institution', status: 'active', synthetic: true, theme: 'light', academicGoal: '', createdAt: at, updatedAt: at });
+  const at = '2026-01-01T00:00:00.000Z', profile = userSchema.parse({ id: 'student', email: 'student@example.test', displayName: 'Student', role: 'student', institutionId: 'institution', status: 'active', synthetic: true, theme: 'light', academicGoal: '', createdAt: at, updatedAt: at });
   store.records.set('users/student', profile); store.records.set('institutions/institution', { status: 'active' });
   const actor: Principal = { uid: profile.id, role: profile.role, institutionId: profile.institutionId, profile, emailVerified: false };
   const actions: AccountEmailActions = { identity: async () => ({ uid: 'student', email: 'student@example.test', verified: false, disabled: false, claims: { role: 'student', institutionId: 'institution' } }), verifiedUid: async () => null, action: async () => 'https://app.example.test/auth/action?mode=verifyEmail&oobCode=PRIVATE-SYNTHETIC-ACTION' };
-  const send = vi.fn(async () => ({ messageId: 'synthetic-message-id' })), transport: MailTransport = { send }, service = new AccountEmailRepository(store, env, actions, transport), signal = () => new AbortController().signal;
+  const send = vi.fn<MailTransport['send']>(async () => ({ messageId: 'synthetic-message-id' })), transport: MailTransport = { send }, service = new AccountEmailRepository(store, env, actions, transport), signal = () => new AbortController().signal;
   return { env, store, actor, actions, send, service, signal };
 }
 describe('Phase05.2 account email with mocked transport only', () => {
@@ -134,7 +143,7 @@ describe('Phase07.1 managed email onboarding, isolated mocks only', () => {
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('managed mail transport boundary, synthetic fetch only', () => {
-  const input = { recipient: 'student@example.test', name: 'Student', subject: 'Verify email', html: '<p>Synthetic verification</p>', text: 'Synthetic verification', idempotencyKey: 'synthetic-idempotency' };
+  const input = { recipient: 'student@example.test', name: 'Student', subject: 'Verify email', html: '<p>Synthetic verification</p>', text: 'Synthetic verification', idempotencyKey: '00000000-0000-4000-8000-000000000001' };
   it('allows a repository-authorized recipient without a static entry and never serializes its internal authorization', async () => {
     const f = fixture(), transport = brevoTransport({ ...f.env, EMAIL_APPROVED_RECIPIENTS: '' });
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ messageId: 'synthetic-id' }), { status: 201 }));
@@ -156,5 +165,136 @@ describe('managed mail transport boundary, synthetic fetch only', () => {
     const f = fixture(), fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 429, headers: { 'Retry-After': '300' } }));
     await expect(brevoTransport(f.env).send(input, f.signal())).rejects.toMatchObject({ status: 429, knownRejected: true, retryAfterMs: 300000 });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('Phase07.4.3 retained email delivery and safe recovery, isolated fixtures only', () => {
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  function server(f: ReturnType<typeof fixture>, retain: (work: Promise<unknown>) => void) {
+    const app = createApp({ env: f.env, accountEmail: f.service,
+      verifyToken: async () => decodedToken(f.actor.uid, { role: f.actor.role, institutionId: f.actor.institutionId, email_verified: false }),
+      users: { ensure: async () => f.actor.profile, updateOwn: async () => f.actor.profile },
+      academics: { dashboard: async () => { throw new Error('No academic access expected'); } },
+    });
+    const handler = createServerlessHandler(async () => app, retain), adapter = express();
+    adapter.use((req, res) => { void handler(req, res); });
+    return adapter;
+  }
+  const patch = { method: 'PATCH', headers: { Authorization: 'Bearer synthetic-token', 'Content-Type': 'application/json' } };
+  it('awaits HTTP completion and retains the entire admitted send/receipt operation on Vercel', async () => {
+    const f = fixture(), entered = deferred(), release = deferred(), retained: Promise<unknown>[] = [];
+    f.send.mockImplementation(async () => { entered.resolve(); await release.promise; return { messageId: 'synthetic-receipt' }; });
+    const app = server(f, work => { retained.push(work); });
+    const pending = injectHttp(app, '/api/v1/auth/email/automatic-verification', { ...patch, body: '{}' });
+    await entered.promise; expect(retained).toHaveLength(1);
+    expect([...f.store.records].find(([path]) => path.startsWith('accountEmailOperations/'))?.[1].state).toBe('dispatching');
+    release.resolve(); const response = await pending; await Promise.all(retained);
+    expect(response.status).toBe(200); expect(await response.json()).toMatchObject({ data: { state: 'accepted', delivery: 'unconfirmed' } });
+    const cooldown = await injectHttp(app, '/api/v1/auth/email', { ...patch, body: JSON.stringify({ kind: 'verification', operationId: randomUUID() }) });
+    expect(cooldown.status).toBe(429); expect(Number(cooldown.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(await cooldown.json()).toMatchObject({ error: { code: 'EMAIL_COOLDOWN' } }); expect(f.send).toHaveBeenCalledTimes(1);
+  });
+  it('completes durable acceptance after a disconnect following admission, but rejects early cancellation', async () => {
+    const f = fixture(), entered = deferred(), release = deferred(), controller = new AbortController();
+    f.send.mockImplementation(async (_input, signal) => { entered.resolve(); await release.promise; expect(signal.aborted).toBe(false); return { messageId: 'synthetic-receipt' }; });
+    const pending = f.service.automaticVerification(f.actor, controller.signal); await entered.promise; controller.abort(); release.resolve();
+    expect(await pending).toMatchObject({ state: 'accepted', delivery: 'unconfirmed' });
+    const reconstructed = new AccountEmailRepository(f.store, f.env, f.actions, { send: f.send });
+    expect(await reconstructed.automaticVerification(f.actor, f.signal())).toMatchObject({ state: 'accepted' }); expect(f.send).toHaveBeenCalledTimes(1);
+    const early = fixture(), cancelled = AbortSignal.abort();
+    await expect(early.service.automaticVerification(early.actor, cancelled)).rejects.toBeDefined();
+    expect(early.send).not.toHaveBeenCalled(); expect([...early.store.records.keys()].some(path => path.startsWith('accountEmailOperations/'))).toBe(false);
+  });
+  it('does not admit email if the serverless lifetime hook rejects registration', async () => {
+    const f = fixture(), app = server(f, () => { throw new Error('Synthetic platform failure'); });
+    expect((await injectHttp(app, '/api/v1/auth/email/automatic-verification', { ...patch, body: '{}' })).status).toBe(503);
+    expect(f.send).not.toHaveBeenCalled(); expect([...f.store.records.keys()].some(path => path.startsWith('accountEmailOperations/'))).toBe(false);
+  });
+  it('records a pre-dispatch action failure and admits only an explicit new request after cooldown', async () => {
+    let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const f = fixture(), action = vi.spyOn(f.actions, 'action').mockRejectedValueOnce(new Error('PRIVATE-ACTION-FAILURE'));
+    expect(await f.service.automaticVerification(f.actor, f.signal())).toMatchObject({ state: 'not_sent', delivery: 'not_sent' });
+    expect(f.send).not.toHaveBeenCalled(); now += 60001;
+    await f.service.automaticVerification(f.actor, f.signal()); expect(action).toHaveBeenCalledTimes(1);
+    expect(await f.service.request(f.actor, f.actor.uid, 'verification', randomUUID(), f.signal())).toMatchObject({ state: 'accepted' });
+    expect(f.send).toHaveBeenCalledTimes(1); expect(action).toHaveBeenCalledTimes(2); expect(f.store.records.get('users/student')).toEqual(f.actor.profile);
+    now += 60001;
+    await expect(f.service.request(f.actor, f.actor.uid, 'verification', randomUUID(), f.signal())).rejects.toMatchObject({ code: 'EMAIL_HOURLY_LIMIT' });
+  });
+  it('never replays legacy ambiguous operations or retries after an uncertain transport outcome', async () => {
+    let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const f = fixture(); f.send.mockRejectedValueOnce(new Error('PRIVATE-NETWORK-FAILURE'));
+    expect(await f.service.automaticVerification(f.actor, f.signal())).toMatchObject({ state: 'unknown', delivery: 'unconfirmed' });
+    const operation = [...f.store.records].find(([path]) => path.startsWith('accountEmailOperations/'));
+    if (!operation) throw new Error('Missing operation fixture');
+    const legacy = { ...operation[1] }; delete legacy.providerOperationId; f.store.records.set(operation[0], legacy);
+    now += 60001; await f.service.automaticVerification(f.actor, f.signal()); expect(f.send).toHaveBeenCalledTimes(1);
+    expect(await f.service.request(f.actor, f.actor.uid, 'verification', randomUUID(), f.signal())).toMatchObject({ state: 'accepted' });
+    expect(f.send).toHaveBeenCalledTimes(2);
+  });
+  it.each(['before_commit', 'after_commit'] as const)('recovers receipt persistence %s once without resending', async failure => {
+    class InterruptedReceiptStore extends MemoryAcademicStore {
+      sent = () => false;
+      private interrupt = true;
+      override async transaction<T>(work: (transaction: AcademicTransaction) => Promise<T>): Promise<T> {
+        if (failure === 'before_commit' && this.interrupt && this.sent()) { this.interrupt = false; throw new Error('Synthetic receipt write failure'); }
+        const result = await super.transaction(work);
+        if (failure === 'after_commit' && this.interrupt && [...this.records.values()].some(row => row.messageId === 'synthetic-message-id')) { this.interrupt = false; throw new Error('Synthetic lost acknowledgement'); }
+        return result;
+      }
+    }
+    const store = new InterruptedReceiptStore(), f = fixture(true, 'student@example.test', store);
+    store.sent = () => f.send.mock.calls.length === 1;
+    expect(await f.service.automaticVerification(f.actor, f.signal())).toMatchObject({ state: 'accepted', delivery: 'unconfirmed' });
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect([...f.store.records.values()].filter(row => row.action === 'account.email_request_accepted')).toHaveLength(1);
+    expect(f.store.records.get('users/student')).toEqual(f.actor.profile);
+  });
+  it('persists a UUID provider key and sanitized rejection metadata without private content', async () => {
+    const f = fixture(), events: EmailDiagnostic[] = [];
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ code: 'unauthorized', message: 'PRIVATE-RESPONSE student@example.test https://private.example/?oobCode=SECRET' }, { status: 401 }));
+    const service = new AccountEmailRepository(f.store, f.env, f.actions, brevoTransport(f.env));
+    const result = await withEmailDiagnostics({ requestId: 'server-generated-test', report: event => events.push(event) }, () => service.automaticVerification(f.actor, f.signal()));
+    expect(result).toMatchObject({ state: 'not_sent', delivery: 'not_sent' }); expect(fetch).toHaveBeenCalledTimes(1);
+    const raw: unknown = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
+    const payload = z.object({ headers: z.object({ idempotencyKey: z.uuid() }) }).parse(raw);
+    const saved = [...f.store.records].find(([path]) => path.startsWith('accountEmailOperations/'))?.[1];
+    expect(saved).toMatchObject({ providerOperationId: payload.headers.idempotencyKey, diagnostic: { stage: 'provider_response', code: 'upstream_rejected', upstreamStatus: 401, providerCode: 'unauthorized', knownRejected: true } });
+    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ stage: 'provider_response', outcome: 'error', upstreamStatus: 401, providerCode: 'unauthorized' })]));
+    expect(JSON.stringify(events)).not.toMatch(/student@example|PRIVATE|oobCode|synthetic-mail-key|synthetic-message-id|https:/);
+    expect(JSON.stringify(saved)).not.toContain('PRIVATE-SYNTHETIC-ACTION');
+  });
+  it.each([400, 408, 503, 201])('keeps duplicate/timeout/server/invalid-success HTTP%s outcomes unconfirmed', async status => {
+    const f = fixture(), fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ code: status === 400 ? 'duplicate_parameter' : 'unknown', message: 'PRIVATE-UPSTREAM' }, { status }));
+    const service = new AccountEmailRepository(f.store, f.env, f.actions, brevoTransport(f.env));
+    expect(await service.automaticVerification(f.actor, f.signal())).toMatchObject({ state: 'unknown', delivery: 'unconfirmed' });
+    await service.automaticVerification(f.actor, f.signal()); expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it('bounds a stalled acceptance body and preserves the HTTP201 ambiguous outcome', async () => {
+    const f = fixture(), controller = new AbortController();
+    const body = new ReadableStream<Uint8Array>({ start(stream) { stream.enqueue(new TextEncoder().encode('{')); } });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, { status: 201 }));
+    const pending = brevoTransport(f.env).send({ recipient: 'student@example.test', name: 'Student', subject: 'Synthetic', text: 'Synthetic', html: '<p>Synthetic</p>', idempotencyKey: randomUUID() }, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ knownRejected: false, diagnostic: { stage: 'provider_response', upstreamStatus: 201, reason: 'timeout' } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it('classifies a transport configuration rejection as confirmed not sent without relaxing cooldown', async () => {
+    const f = fixture(); f.send.mockRejectedValue(new ApiError(503, 'EMAIL_NOT_APPROVED', 'PRIVATE-CONFIGURATION'));
+    expect(await f.service.automaticVerification(f.actor, f.signal())).toMatchObject({ state: 'not_sent', delivery: 'not_sent', retryAfterMs: 60000 });
+    await expect(f.service.request(f.actor, f.actor.uid, 'verification', randomUUID(), f.signal())).rejects.toMatchObject({ code: 'EMAIL_COOLDOWN' });
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+  it('keeps a simulated transport timeout ambiguous and does not retry it', async () => {
+    const f = fixture();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new DOMException('PRIVATE-TIMEOUT', 'TimeoutError'));
+    const service = new AccountEmailRepository(f.store, f.env, f.actions, brevoTransport(f.env));
+    expect(await service.automaticVerification(f.actor, f.signal())).toMatchObject({ state: 'unknown', delivery: 'unconfirmed' });
+    await service.automaticVerification(f.actor, f.signal()); expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

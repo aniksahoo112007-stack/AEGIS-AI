@@ -2,11 +2,26 @@ import { Router, type RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { accountEmailRequestSchema, idSchema } from '@aegis/shared';
-import type { AccountEmailRepository } from '../repositories/account-email.js';
+import { EmailAdmissionError, type AccountEmailRepository } from '../repositories/account-email.js';
+import { withEmailDiagnostics } from '../services/email-diagnostics.js';
+import { retainWorkflow as retainEmailRequest } from '../utils/execution-context.js';
 import { principalOf, requireRole } from '../middleware/auth.js';
 import { ApiError } from '../utils/errors.js';
 const parse = <T>(schema: z.ZodType<T>, input: unknown) => { const result = schema.safeParse(input); if (!result.success) throw new ApiError(400, 'EMAIL_INPUT', 'Check the permitted account email fields.'); return result.data; };
-const handler = (service: AccountEmailRepository | undefined, work: (service: AccountEmailRepository, req: Parameters<RequestHandler>[0]) => Promise<unknown> | unknown): RequestHandler => (req, res, next) => { void Promise.resolve().then(() => { if (!service) throw new ApiError(503, 'EMAIL_UNAVAILABLE', 'Account email is not configured. No delivery is claimed.'); return work(service, req); }).then(data => { if (!res.headersSent && !req.requestSignal.aborted) res.json({ success: true, data, requestId: req.requestId }); }).catch(next); };
+const handler = (service: AccountEmailRepository | undefined, work: (service: AccountEmailRepository, req: Parameters<RequestHandler>[0]) => Promise<unknown> | unknown): RequestHandler => (req, res, next) => {
+  let retained = true;
+  const pending = withEmailDiagnostics({ requestId: req.requestId }, () => Promise.resolve().then(() => {
+    if (!retained) throw new ApiError(503, 'EMAIL_UNAVAILABLE', 'Email execution could not be retained. No new email was admitted.');
+    if (!service) throw new ApiError(503, 'EMAIL_UNAVAILABLE', 'Account email is not configured. No delivery is claimed.');
+    return work(service, req);
+  }).then(data => { if (!res.headersSent && !req.requestSignal.aborted) res.json({ success: true, data, requestId: req.requestId }); }).catch(error => {
+    if (req.requestSignal.aborted || res.destroyed || res.writableEnded) return;
+    if (!res.headersSent && error instanceof EmailAdmissionError) res.setHeader('Retry-After', String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))));
+    next(error);
+  }));
+  // The existing Vercel request-local hook is generic; AI workflow code is unchanged.
+  try { retainEmailRequest(pending); } catch { retained = false; }
+};
 const limit = () => rateLimit({ windowMs: 60000, limit: 4, standardHeaders: 'draft-8', legacyHeaders: false, handler: (req, res) => { res.status(429).json({ success: false, error: { code: 'EMAIL_RATE_LIMIT', message: 'Wait before requesting another account email.' }, requestId: req.requestId }); } });
 export function publicAccountRecoveryRoutes(service?: AccountEmailRepository) {
   const router = Router();
